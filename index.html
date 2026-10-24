@@ -271,6 +271,10 @@
               <span class="material-symbols-outlined" style="font-size: 1.15em; color: #5d7aa9;">admin_panel_settings</span>
               <span>Admin</span>
           </button>
+          <button id="btn-notif-bell" type="button" class="btn-header-action" onclick="openNotificationsModal()" title="Mis Notificaciones" style="position: relative; padding: 8px 11px;">
+              <span class="material-symbols-outlined" style="font-size: 1.2em; color: #2c5282;">notifications</span>
+              <span id="notif-unread-badge" style="display: none; position: absolute; top: -4px; right: -4px; background: #dc3545; color: white; font-size: 0.7em; font-weight: 800; min-width: 18px; height: 18px; border-radius: 999px; align-items: center; justify-content: center; padding: 0 4px; border: 2px solid white; box-shadow: 0 1px 3px rgba(0,0,0,0.2);">0</span>
+          </button>
           <button class="btn-header-action" onclick="openFullSchedule()">
               <span class="material-symbols-outlined" style="font-size: 1.1em;">calendar_month</span>
               <span class="hide-mobile">Programa</span>
@@ -593,6 +597,26 @@
     </div>
   </div>
 
+  <!-- In-App Notification Center Modal -->
+  <div id="notifications-center-modal" class="modal" style="z-index: 10002;" onclick="if(event.target===this) closeNotificationsModal()">
+    <div class="modal-content" style="max-width: 520px; padding: 22px; border-radius: 16px;">
+      <span class="close-modal" onclick="closeNotificationsModal()" style="font-size: 24px; background: rgba(0,0,0,0.05); border-radius: 50%; width: 36px; height: 36px; display: flex; align-items: center; justify-content: center;"><span class="material-symbols-outlined">close</span></span>
+      <div style="display: flex; justify-content: space-between; align-items: center; padding-right: 36px; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
+        <h3 style="margin: 0; color: #2c5282; font-size: 1.25em; display: flex; align-items: center; gap: 8px;">
+          <span class="material-symbols-outlined" style="color: #5d7aa9;">notifications_active</span> Centro de Notificaciones
+        </h3>
+        <div style="display: flex; gap: 6px;">
+          <button type="button" onclick="markAllNotificationsAsRead()" style="background: #eef4ff; color: #2c5282; border: 1px solid #cdddf7; padding: 5px 10px; border-radius: 6px; font-size: 0.78em; font-weight: 600; cursor: pointer;">Marcar leídas</button>
+          <button type="button" onclick="clearReadNotifications()" style="background: #f8f9fa; color: #666; border: 1px solid #ddd; padding: 5px 10px; border-radius: 6px; font-size: 0.78em; font-weight: 600; cursor: pointer;">Limpiar leídas</button>
+        </div>
+      </div>
+      <p style="margin: 0 0 14px 0; color: #666; font-size: 0.86em;">Historial de avisos sobre tus turnos, cambios de compañeros y recordatorios de informe.</p>
+      <div id="notifications-list-container" style="display: flex; flex-direction: column; gap: 10px; max-height: 60vh; overflow-y: auto; padding-right: 2px;">
+        <p style="text-align: center; color: #666; font-size: 0.9em;">Cargando notificaciones...</p>
+      </div>
+    </div>
+  </div>
+
   <!-- UNIFIED ADMIN DASHBOARD SECTION -->
   <div class="admin-container" id="dashboard-section" style="display: none;">
     <div class="header">
@@ -601,6 +625,10 @@
         <button id="btn-switch-to-publisher" type="button" class="btn-header-action btn-mode-switch" onclick="switchAppMode('publisher')" title="Cambiar a mi vista de Publicador">
           <span class="material-symbols-outlined" style="font-size: 1.15em; color: #5d7aa9;">person</span>
           <span>Mi Vista</span>
+        </button>
+        <button id="btn-admin-notif-bell" type="button" class="btn-header-action" onclick="openNotificationsModal()" title="Mis Notificaciones" style="position: relative; padding: 8px 11px;">
+          <span class="material-symbols-outlined" style="font-size: 1.2em; color: #2c5282;">notifications</span>
+          <span id="notif-unread-badge-admin" style="display: none; position: absolute; top: -4px; right: -4px; background: #dc3545; color: white; font-size: 0.7em; font-weight: 800; min-width: 18px; height: 18px; border-radius: 999px; align-items: center; justify-content: center; padding: 0 4px; border: 2px solid white; box-shadow: 0 1px 3px rgba(0,0,0,0.2);">0</span>
         </button>
         <button type="button" class="btn-header-action" onclick="openFullSchedule()" title="Abrir Programa General">
           <span class="material-symbols-outlined" style="font-size: 1.1em;">calendar_month</span>
@@ -1278,7 +1306,7 @@
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-messaging-compat.js"></script>
 <script src="firebase-config.js"></script>
 <script>window.PPAM_UNIFIED_APP = true;</script>
-<script src="app.js?v=19"></script>
-<script src="app-admin.js?v=19"></script>
+<script src="app.js?v=21"></script>
+<script src="app-admin.js?v=21"></script>
 </body>
 </html>

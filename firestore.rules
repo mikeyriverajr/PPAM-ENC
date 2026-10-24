@@ -62,7 +62,7 @@ service cloud.firestore {
         getMyPubId() == pubId &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'phone', 'notificationEmail', 'emailNotificationsEnabled', 'emergencyName', 'emergencyPhone', 
-          'partner', 'partnerName', 'hardPair', 'availability', 'absences', 'fcmToken', 'maxShifts',
+          'partner', 'partnerName', 'hardPair', 'availability', 'absences', 'fcmToken', 'fcmTokens', 'maxShifts',
           'lastProfileChange', 'lastLogin', 'lastCancelledShift',
           'cancelledCount', 'cancellationHistory', 'shiftReports', 'photoUrl', 'isInactive'
         ])
@@ -87,8 +87,9 @@ service cloud.firestore {
 
     // 5. NOTIFICATIONS
     match /notifications/{notifId} {
-      allow read, update, delete: if isAdmin(); 
-      allow create: if isPublisher(); 
+      allow read: if isAdmin() || (isSignedIn() && (resource == null || resource.data.publisherId == getMyPubId()));
+      allow update, delete: if isAdmin() || (isSignedIn() && resource.data.publisherId == getMyPubId()); 
+      allow create: if isAdmin() || isPublisher() || isSignedIn(); 
     }
 
     // 6. SETTINGS (Encargados del Día, etc.)

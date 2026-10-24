@@ -1909,17 +1909,17 @@ async function deleteDraftShift(docId) {
 }
 
 async function publishSchedule() {
-  const isConfirmed = await showConfirm('¿Estás seguro de guardar los cambios en el Calendario Oficial? Esto aplicará todas las creaciones, ediciones y eliminaciones.', 'Guardar en Calendario Oficial', '#28a745');
+  const isConfirmed = await showConfirm('¿Estás seguro de guardar los cambios en el Calendario Oficial? Esto aplicará todas las creaciones, ediciones y eliminaciones, y enviará 1 solo aviso consolidado a cada publicador con sus turnos.', 'Publicar en Calendario Oficial', '#28a745');
   if (!isConfirmed) return;
   
   const btn = document.getElementById('btn-publish-bottom'); 
-  btn.innerHTML = `<span class="material-symbols-outlined">sync</span> Guardando...`; btn.disabled = true;
+  btn.innerHTML = `<span class="material-symbols-outlined">sync</span> Publicando...`; btn.disabled = true;
   
   try {
     // 1. Fetch current draft from DB to ensure we publish exactly what is saved
     const draftSnap = await db.collection('draft_shifts').get();
     if (draftSnap.empty) {
-        btn.innerHTML = `<span class="material-symbols-outlined">cloud_upload</span> Guardar en Calendario Oficial`; btn.disabled = false;
+        btn.innerHTML = `<span class="material-symbols-outlined">cloud_upload</span> Publicar en Calendario Oficial`; btn.disabled = false;
         return;
     }
     
@@ -1927,6 +1927,10 @@ async function publishSchedule() {
     const chunks = [];
     let currentBatch = db.batch();
     let currentCount = 0;
+    const bulkPublishStamp = new Date().toISOString();
+    const publisherShiftCounts = {};
+    let minDateStr = '';
+    let maxDateStr = '';
 
     draftSnap.forEach(doc => {
         const liveDocRef = db.collection('shifts').doc(doc.id); // Preserve original ID to avoid duplicating published shifts
@@ -1936,8 +1940,22 @@ async function publishSchedule() {
             // If the user discarded this shift from the workspace, delete it from the LIVE calendar too
             currentBatch.delete(liveDocRef);
         } else {
-            // Otherwise, set/update it in the LIVE calendar
-            currentBatch.set(liveDocRef, data);
+            // Otherwise, set/update it in the LIVE calendar with bulkPublishStamp so notifyShiftChanges doesn't send 5-10 separate alerts
+            const payloadToPublish = {
+                ...data,
+                bulkPublishStamp: bulkPublishStamp
+            };
+            currentBatch.set(liveDocRef, payloadToPublish);
+
+            if (data.date) {
+                if (!minDateStr || data.date < minDateStr) minDateStr = data.date;
+                if (!maxDateStr || data.date > maxDateStr) maxDateStr = data.date;
+            }
+            (data.participants || []).forEach(uid => {
+                if (uid && uid !== 'Disponible') {
+                    publisherShiftCounts[uid] = (publisherShiftCounts[uid] || 0) + 1;
+                }
+            });
         }
         
         // Either way, delete it from the DRAFT workspace
@@ -1960,8 +1978,64 @@ async function publishSchedule() {
     
     // 4. Wait for all batch commits to complete
     await Promise.all(chunks);
+
+    // 5. Create 1 consolidated In-App Notification per assigned publisher & trigger single Push/Email summary
+    const assignedPubIds = Object.keys(publisherShiftCounts);
+    if (assignedPubIds.length > 0) {
+        const periodLabel = (minDateStr && maxDateStr)
+            ? `${formatSpanishDate(minDateStr)} al ${formatSpanishDate(maxDateStr)}`
+            : 'el nuevo periodo';
+        const summaries = [];
+        let notifBatch = db.batch();
+        let notifOps = 0;
+        const notifBatchPromises = [];
+
+        assignedPubIds.forEach(pubId => {
+            const count = publisherShiftCounts[pubId];
+            const title = '¡Nuevo Programa Publicado! 📅';
+            const body = `Se ha publicado el programa (${periodLabel}). Tienes ${count} ${count === 1 ? 'turno asignado' : 'turnos asignados'}. Ingresa a la aplicación para revisarlos.`;
+            const notifRef = db.collection('notifications').doc();
+            notifBatch.set(notifRef, {
+                publisherId: pubId,
+                title: title,
+                body: body,
+                type: 'schedule_published',
+                shiftId: null,
+                read: false,
+                createdAt: bulkPublishStamp
+            });
+            notifOps++;
+            if (notifOps >= 450) {
+                notifBatchPromises.push(notifBatch.commit());
+                notifBatch = db.batch();
+                notifOps = 0;
+            }
+            summaries.push({
+                publisherId: pubId,
+                shiftCount: count,
+                inAppCreatedByClient: true
+            });
+        });
+
+        if (notifOps > 0) {
+            notifBatchPromises.push(notifBatch.commit());
+        }
+        await Promise.all(notifBatchPromises).catch(e => console.warn("Could not save consolidated in-app notifications:", e));
+
+        // Invoke Cloud Function for consolidated Push + Email in background
+        try {
+            if (typeof firebase.functions === 'function') {
+                const notifySchedulePublished = firebase.functions().httpsCallable('notifySchedulePublished');
+                notifySchedulePublished({ summaries, periodLabel }).catch(err => {
+                    console.warn("Consolidated push/email callable skipped or not yet deployed:", err);
+                });
+            }
+        } catch (fnErr) {
+            console.warn("Consolidated push/email callable error:", fnErr);
+        }
+    }
     
-    showToast('¡Borrador publicado exitosamente!'); 
+    showToast(`¡Programa publicado con éxito! (${assignedPubIds.length} publicadores notificados sin spam)`); 
     document.getElementById('schedule-preview-container').style.display = 'none';
     // The real-time listener will automatically empty the draft array and hide the UI
     checkMonthStatus();
@@ -1971,7 +2045,7 @@ async function publishSchedule() {
   } catch (error) { 
       showToast("Error publicando: " + error.message, "error"); 
   } finally { 
-      btn.innerHTML = `<span class="material-symbols-outlined">cloud_upload</span> Guardar y Publicar`; btn.disabled = false; 
+      btn.innerHTML = `<span class="material-symbols-outlined">cloud_upload</span> Publicar en Calendario Oficial`; btn.disabled = false; 
   }
 }
 

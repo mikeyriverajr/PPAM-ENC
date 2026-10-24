@@ -301,6 +301,10 @@ auth.onAuthStateChanged(async user => {
             loadMyShifts();
             loadAvailabilityForm();
             loadProfileForm();
+            syncPushTokenSilently();
+            initNotificationsListener();
+        } else {
+            updateNotificationBellBadges(0);
         }
         loadAvailableShifts();
 
@@ -332,6 +336,7 @@ auth.onAuthStateChanged(async user => {
       showToast("Error de conexión. Por favor, vuelve a iniciar sesión.", "error");
     }
   } else {
+    if (typeof stopNotificationsListener === 'function') stopNotificationsListener();
     document.getElementById('login-overlay').style.display = 'block';
     document.getElementById('app-content').style.display = 'none';
     const adminDashboard = document.getElementById('dashboard-section');
@@ -437,8 +442,9 @@ async function changeProfilePassword() {
 }
 
 // ==========================================
-// PUSH NOTIFICATIONS & CACHE CLEANUP
+// PUSH NOTIFICATIONS & MULTI-DEVICE TOKEN SYNC
 // ==========================================
+const PPAM_VAPID_KEY = 'BCsvQHZK5ybZnRx28iqE5hLKOJeAmIuvNUA62-zJmLxRuJOHySmGeWIRIcN9qMx2-OjGmjlAm09montphPtiBgw';
 
 // PWA & Messaging Service Worker Registration
 if ('serviceWorker' in navigator) {
@@ -452,29 +458,130 @@ if ('serviceWorker' in navigator) {
             });
     });
 }
+
+function getStoredDeviceFcmToken() {
+    try { return localStorage.getItem('ppam_device_fcm_token') || ''; } catch (e) { return ''; }
+}
+
+function setStoredDeviceFcmToken(token) {
+    try {
+        if (token) localStorage.setItem('ppam_device_fcm_token', token);
+        else localStorage.removeItem('ppam_device_fcm_token');
+    } catch (e) {}
+}
+
+function isDevicePushOptedOut(pubId) {
+    if (!pubId) return false;
+    try { return localStorage.getItem(`ppam_push_opt_out_${pubId}`) === '1'; } catch (e) { return false; }
+}
+
+function setDevicePushOptOut(pubId, optedOut) {
+    if (!pubId) return;
+    try {
+        if (optedOut) localStorage.setItem(`ppam_push_opt_out_${pubId}`, '1');
+        else localStorage.removeItem(`ppam_push_opt_out_${pubId}`);
+    } catch (e) {}
+}
+
+function isPushActiveForCurrentUser() {
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false;
+    if (!currentPubData) return false;
+    if (isDevicePushOptedOut(currentUserPublisherId)) return false;
+    const deviceToken = getStoredDeviceFcmToken();
+    const tokens = Array.isArray(currentPubData.fcmTokens) ? currentPubData.fcmTokens : [];
+    if (deviceToken && (tokens.includes(deviceToken) || currentPubData.fcmToken === deviceToken)) {
+        return true;
+    }
+    return Boolean(currentPubData.fcmToken || tokens.length > 0);
+}
+
+function updatePushStatusUI(active) {
+    const statusText = document.getElementById('push-status-text');
+    const btnEnable = document.getElementById('btn-enable-push');
+    const btnDisable = document.getElementById('btn-disable-push');
+    if (!statusText || !btnEnable || !btnDisable) return;
+
+    const deviceCount = Array.isArray(currentPubData?.fcmTokens) ? currentPubData.fcmTokens.length : (currentPubData?.fcmToken ? 1 : 0);
+    if (active) {
+        const multiLabel = deviceCount > 1 ? ` (${deviceCount} dispositivos)` : '';
+        statusText.innerHTML = `Estado: <span style="color:#28a745; font-weight:600;">Activadas${multiLabel}</span>`;
+        btnEnable.style.display = 'none';
+        btnDisable.style.display = 'inline-flex';
+    } else {
+        statusText.innerHTML = 'Estado: <span style="color:#555;">Sin activar en este dispositivo</span>';
+        btnEnable.style.display = 'inline-flex';
+        btnDisable.style.display = 'none';
+    }
+}
+
+async function saveFcmTokenToPublisherDoc(pubId, token) {
+    if (!pubId || !token) return;
+    const pubRef = db.collection('publishers').doc(pubId);
+    try {
+        await pubRef.update({
+            fcmToken: token,
+            fcmTokens: firebase.firestore.FieldValue.arrayUnion(token)
+        });
+    } catch (permErr) {
+        console.warn("fcmTokens array update rejected by rules; falling back to fcmToken:", permErr);
+        await pubRef.update({ fcmToken: token });
+    }
+    if (!currentPubData) currentPubData = {};
+    currentPubData.fcmToken = token;
+    const existing = Array.isArray(currentPubData.fcmTokens) ? currentPubData.fcmTokens : [];
+    if (!existing.includes(token)) {
+        currentPubData.fcmTokens = [...existing, token];
+    }
+    setStoredDeviceFcmToken(token);
+}
+
+// Silently refresh and sync the FCM token on startup if the user already granted permission
+async function syncPushTokenSilently() {
+    if (!currentUserPublisherId || typeof Notification === 'undefined' || typeof messaging === 'undefined') return;
+    if (Notification.permission !== 'granted') return;
+    if (isDevicePushOptedOut(currentUserPublisherId)) return;
+
+    try {
+        const registration = await navigator.serviceWorker.register('./service-worker.js');
+        const token = await messaging.getToken({
+            vapidKey: PPAM_VAPID_KEY,
+            serviceWorkerRegistration: registration
+        });
+        if (token) {
+            const existingTokens = Array.isArray(currentPubData?.fcmTokens) ? currentPubData.fcmTokens : [];
+            if (currentPubData?.fcmToken !== token || !existingTokens.includes(token)) {
+                await saveFcmTokenToPublisherDoc(currentUserPublisherId, token);
+            } else {
+                setStoredDeviceFcmToken(token);
+            }
+            updatePushStatusUI(true);
+        }
+    } catch (err) {
+        console.warn("Silent FCM token refresh skipped:", err);
+    }
+}
+
 async function enablePushNotifications() {
     try {
-        if (typeof Notification === 'undefined') {
+        if (typeof Notification === 'undefined' || typeof messaging === 'undefined') {
             showToast("Tu dispositivo o navegador no soporta notificaciones web.", "error");
             return;
         }
 
         const permission = await Notification.requestPermission();
         if (permission === 'granted') {
-
             const registration = await navigator.serviceWorker.register('./service-worker.js');
 
             const token = await messaging.getToken({
-                vapidKey: 'BCsvQHZK5ybZnRx28iqE5hLKOJeAmIuvNUA62-zJmLxRuJOHySmGeWIRIcN9qMx2-OjGmjlAm09montphPtiBgw',
+                vapidKey: PPAM_VAPID_KEY,
                 serviceWorkerRegistration: registration
             });
 
             if (token) {
-                await db.collection('publishers').doc(currentUserPublisherId).update({ fcmToken: token });
-                showToast("¡Notificaciones activadas con éxito!");
-                document.getElementById('push-status-text').innerHTML = 'Estado: <span style="color:#28a745;">Activadas</span>';
-                document.getElementById('btn-enable-push').style.display = 'none';
-                document.getElementById('btn-disable-push').style.display = 'inline-flex';
+                setDevicePushOptOut(currentUserPublisherId, false);
+                await saveFcmTokenToPublisherDoc(currentUserPublisherId, token);
+                updatePushStatusUI(true);
+                showToast("¡Notificaciones activadas en este dispositivo!");
             } else {
                 showToast("No se pudo generar el token de notificación.", "error");
             }
@@ -485,30 +592,49 @@ async function enablePushNotifications() {
         console.error("FCM Error:", error);
         showToast("Error al activar notificaciones. Asegúrate de estar en HTTPS o en un celular.", "error");
     }
-} // <-- ESTA LLAVE FALTABA AQUÍ
+}
 
 async function disablePushNotifications() {
     try {
-        // 1. Try to delete the token from Firebase's internal system
-        try {
-            await messaging.deleteToken();
-        } catch (fcmError) {
-            // Firebase throws a 404 on GitHub Pages subdirectories. We catch it here so the app doesn't crash.
-            console.warn("FCM path error bypassed. Procediendo con limpieza local.", fcmError);
+        const deviceToken = getStoredDeviceFcmToken() || currentPubData?.fcmToken || '';
+
+        // 1. Try to delete the token from Firebase's internal system for this browser
+        if (typeof messaging !== 'undefined') {
+            try {
+                await messaging.deleteToken();
+            } catch (fcmError) {
+                console.warn("FCM path error bypassed. Procediendo con limpieza local.", fcmError);
+            }
         }
 
-        // 2. Force-delete the token from your Firestore database so the Admin stops sending alerts
-        await db.collection('publishers').doc(currentUserPublisherId).update({
-            fcmToken: firebase.firestore.FieldValue.delete()
-        });
+        // 2. Remove only this device's token from Firestore so other devices keep working
+        const existingTokens = Array.isArray(currentPubData?.fcmTokens) ? currentPubData.fcmTokens : [];
+        const remainingTokens = deviceToken ? existingTokens.filter(t => t !== deviceToken) : [];
+        const nextPrimaryToken = remainingTokens.length > 0 ? remainingTokens[remainingTokens.length - 1] : null;
 
-        // We no longer unregister the Service Worker because it's shared with the main app cache.
-        // By deleting the token above, Firebase knows not to send messages to this device anymore.
+        try {
+            const updatePayload = {
+                fcmToken: nextPrimaryToken ? nextPrimaryToken : firebase.firestore.FieldValue.delete()
+            };
+            if (deviceToken) {
+                updatePayload.fcmTokens = firebase.firestore.FieldValue.arrayRemove(deviceToken);
+            }
+            await db.collection('publishers').doc(currentUserPublisherId).update(updatePayload);
+        } catch (permErr) {
+            await db.collection('publishers').doc(currentUserPublisherId).update({
+                fcmToken: nextPrimaryToken ? nextPrimaryToken : firebase.firestore.FieldValue.delete()
+            });
+        }
 
-        showToast("Notificaciones desactivadas exitosamente.");
-        document.getElementById('push-status-text').innerHTML = 'Estado: <span style="color:#666;">Desactivadas</span>';
-        document.getElementById('btn-enable-push').style.display = 'inline-flex';
-        document.getElementById('btn-disable-push').style.display = 'none';
+        if (currentPubData) {
+            currentPubData.fcmTokens = remainingTokens;
+            currentPubData.fcmToken = nextPrimaryToken || '';
+        }
+        setStoredDeviceFcmToken('');
+        setDevicePushOptOut(currentUserPublisherId, true);
+
+        showToast("Notificaciones desactivadas en este dispositivo.");
+        updatePushStatusUI(false);
     } catch (error) {
         console.error("Error fatal al desactivar:", error);
         showToast("Hubo un problema al desactivar las notificaciones.", "error");
@@ -516,21 +642,24 @@ async function disablePushNotifications() {
 }
 
 // ==========================================
-// FOREGROUND NOTIFICATION LISTENER (UPGRADED)
+// SINGLE FOREGROUND NOTIFICATION LISTENER
 // ==========================================
-if (typeof messaging !== 'undefined') {
+if (typeof messaging !== 'undefined' && !window.__ppamForegroundListenerRegistered) {
+    window.__ppamForegroundListenerRegistered = true;
     messaging.onMessage((payload) => {
         console.log("Notificación recibida en primer plano:", payload);
+        const title = payload?.notification?.title || 'Aviso PPAM';
+        const body = payload?.notification?.body || '';
 
-        // Use the 'info' type to trigger the blue styling for notifications
-        showToast(`🔔 ${payload.notification.title} - ${payload.notification.body}`, 'info');
+        showToast(`🔔 ${title}${body ? ' — ' + body : ''}`, 'info');
 
-        // Smart Refresh: If they have the app open, silently refresh the shifts
-        // so the UI matches the new data without requiring a manual refresh!
         if (currentUserPublisherId) {
             loadShifts();
             loadMyShifts();
             loadAvailableShifts();
+            if (typeof loadUserNotifications === 'function') {
+                loadUserNotifications();
+            }
         }
     });
 }
@@ -998,15 +1127,33 @@ function getDaysAgoString(days) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+function getShiftEndDate(shift) {
+  if (!shift || !shift.date) return null;
+  const timeStr = shift.time || '';
+  const matches = Array.from(timeStr.matchAll(/(\d{1,2}):(\d{2})/g));
+  const endTime = matches.length > 0
+    ? `${String(matches[matches.length - 1][1]).padStart(2, '0')}:${matches[matches.length - 1][2]}`
+    : '23:59';
+  const shiftEndDate = new Date(`${shift.date}T${endTime}:00`);
+  if (isNaN(shiftEndDate.getTime())) return null;
+  return shiftEndDate;
+}
+
 function isShiftFinished(shift) {
   if (!shift || !shift.date) return false;
-  const parts = (shift.time || '').split('-');
-  const endTime = (parts[1] || parts[0] || '23:59').trim();
-  const shiftEndDate = new Date(`${shift.date}T${endTime}:00`);
-  if (isNaN(shiftEndDate.getTime())) {
+  const shiftEndDate = getShiftEndDate(shift);
+  if (!shiftEndDate) {
     return shift.date < getTodayString();
   }
   return shiftEndDate <= new Date();
+}
+
+function hasThirtyMinutesPassedSinceShiftEnd(shift) {
+  if (!shift || !shift.date) return false;
+  const shiftEndDate = getShiftEndDate(shift);
+  if (!shiftEndDate) return shift.date < getTodayString();
+  const diffMinutes = (Date.now() - shiftEndDate.getTime()) / (1000 * 60);
+  return diffMinutes >= 30;
 }
 
 function getMyReportForShift(shift) {
@@ -1099,13 +1246,14 @@ async function loadMyShifts() {
     const pendingReportShifts = recentFinishedShifts.filter(s => !getMyReportForShift(s));
     if (pendingReportShifts.length > 0) {
       const firstPending = pendingReportShifts[0];
+      const isThirtyMinReady = hasThirtyMinutesPassedSinceShiftEnd(firstPending);
       const bannerDiv = document.createElement('div');
       bannerDiv.style.cssText = 'background: #fff8e6; border: 1px solid #ffd88a; border-left: 5px solid #f59f00; padding: 15px 18px; border-radius: 10px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; gap: 15px; flex-wrap: wrap;';
       bannerDiv.innerHTML = `
         <div style="display: flex; align-items: flex-start; gap: 10px; flex: 1; min-width: 220px;">
           <span class="material-symbols-outlined" style="color: #d97706; font-size: 26px; margin-top: 2px;">assignment_late</span>
           <div>
-            <strong style="color: #92400e; display: block; margin-bottom: 3px;">Tienes ${pendingReportShifts.length === 1 ? '1 informe de turno pendiente' : `${pendingReportShifts.length} informes de turno pendientes`}</strong>
+            <strong style="color: #92400e; display: block; margin-bottom: 3px;">${isThirtyMinReady ? '📝 Recordatorio post-turno: ' : ''}Tienes ${pendingReportShifts.length === 1 ? '1 informe de turno pendiente' : `${pendingReportShifts.length} informes de turno pendientes`}</strong>
             <span style="font-size: 0.9em; color: #78350f;">Por favor, completa tu Informe de Turno para compartir cuántas interacciones tuvieron y cualquier experiencia positiva.</span>
           </div>
         </div>
@@ -1114,6 +1262,9 @@ async function loadMyShifts() {
         </button>
       `;
       container.appendChild(bannerDiv);
+
+      // Trigger 30-minute post-shift report reminder check for shifts that finished >= 30 mins ago
+      checkAndTriggerClientPostShiftReminders(pendingReportShifts);
     }
 
     if (myCurrentShifts.length > 0) {
@@ -1453,6 +1604,12 @@ async function saveShiftReport() {
     if (!currentPubData.shiftReports) currentPubData.shiftReports = {};
     currentPubData.shiftReports[shiftId] = reportPayload;
 
+    // Automatically mark any pending report_reminder notification for this shift as read
+    try {
+      const reminderDocId = `report_reminder_${shiftId}_${currentUserPublisherId}`;
+      await db.collection('notifications').doc(reminderDocId).update({ read: true }).catch(() => {});
+    } catch (e) {}
+
     closeShiftReportModal();
     showToast("¡Informe de turno guardado! Muchas gracias.");
     await loadMyShifts();
@@ -1684,18 +1841,7 @@ async function claimShift(shiftId, dateStr, timeStr, capacity) {
     }
   }
 }
-// ==========================================
-// FOREGROUND NOTIFICATION LISTENER
-// ==========================================
-// This catches notifications if the user happens to be looking at the app when it arrives
-if (typeof messaging !== 'undefined') {
-    messaging.onMessage((payload) => {
-        console.log("Notificación recibida en primer plano:", payload);
-        
-        // Show the notification as a green Toast inside the app!
-        showToast(`🔔 ${payload.notification.title} - ${payload.notification.body}`);
-    });
-}
+// (Duplicate foreground notification listener removed; handled by unified listener above)
 
 // ==========================================
 // TAB 4: MI HORARIO
@@ -2037,17 +2183,8 @@ async function loadProfileForm() {
     renderProfileAvatarPreview();
     renderProfileAccountStatus();
 
-    // Check Notification Permission on load
-    if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && pub.fcmToken) {
-        document.getElementById('push-status-text').innerHTML = 'Estado: <span style="color:#28a745;">Activadas</span>';
-        document.getElementById('btn-enable-push').style.display = 'none';
-        document.getElementById('btn-disable-push').style.display = 'inline-flex';
-    } else {
-        // Ensures correct UI if they disabled it on another device, or if Notifications are not supported
-        document.getElementById('push-status-text').innerHTML = 'Estado: <span style="color:#555;">Sin activar</span>';
-        document.getElementById('btn-enable-push').style.display = 'inline-flex';
-        document.getElementById('btn-disable-push').style.display = 'none';
-    }
+    // Check Notification Permission & Multi-Device Token state on load
+    updatePushStatusUI(isPushActiveForCurrentUser());
 
     document.getElementById('prof-phone').value = pub.phone || '';
     document.getElementById('prof-email').value = pub.notificationEmail || '';
@@ -2753,5 +2890,320 @@ window.filterQuickLiveShiftPublisherOptions = filterQuickLiveShiftPublisherOptio
 window.quickAddPublisherToLiveShift = quickAddPublisherToLiveShift;
 window.quickRemovePublisherFromLiveShift = quickRemovePublisherFromLiveShift;
 window.quickDeleteLiveShift = quickDeleteLiveShift;
+
+// ==========================================
+// IN-APP NOTIFICATION CENTER & 30-MIN POST-SHIFT REPORT REMINDER
+// ==========================================
+let userNotificationsUnsubscribe = null;
+let userNotificationsCache = [];
+
+function stopNotificationsListener() {
+    if (userNotificationsUnsubscribe) {
+        userNotificationsUnsubscribe();
+        userNotificationsUnsubscribe = null;
+    }
+    userNotificationsCache = [];
+    updateNotificationBellBadges(0);
+}
+
+function updateNotificationBellBadges(unreadCount) {
+    const badges = [
+        document.getElementById('notif-unread-badge'),
+        document.getElementById('notif-unread-badge-admin')
+    ];
+    badges.forEach(badge => {
+        if (!badge) return;
+        if (unreadCount > 0) {
+            badge.style.display = 'inline-flex';
+            badge.innerText = unreadCount > 99 ? '99+' : String(unreadCount);
+        } else {
+            badge.style.display = 'none';
+            badge.innerText = '0';
+        }
+    });
+}
+
+function initNotificationsListener() {
+    stopNotificationsListener();
+    if (!currentUserPublisherId) return;
+
+    try {
+        userNotificationsUnsubscribe = db.collection('notifications')
+            .where('publisherId', '==', currentUserPublisherId)
+            .onSnapshot(snapshot => {
+                const list = [];
+                snapshot.forEach(doc => {
+                    list.push({ id: doc.id, ...doc.data() });
+                });
+                list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+                userNotificationsCache = list;
+
+                const unreadCount = list.filter(n => !n.read).length;
+                updateNotificationBellBadges(unreadCount);
+
+                const modal = document.getElementById('notifications-center-modal');
+                if (modal && modal.style.display === 'flex') {
+                    renderNotificationsList();
+                }
+            }, err => {
+                console.warn("Notifications listener fallback:", err);
+                loadUserNotifications();
+            });
+    } catch (e) {
+        console.warn("Could not attach notifications listener:", e);
+    }
+}
+
+async function loadUserNotifications() {
+    if (!currentUserPublisherId) return;
+    try {
+        const snap = await db.collection('notifications')
+            .where('publisherId', '==', currentUserPublisherId)
+            .get();
+        const list = [];
+        snap.forEach(doc => {
+            list.push({ id: doc.id, ...doc.data() });
+        });
+        list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+        userNotificationsCache = list;
+        const unreadCount = list.filter(n => !n.read).length;
+        updateNotificationBellBadges(unreadCount);
+        renderNotificationsList();
+    } catch (err) {
+        console.warn("Error loading notifications:", err);
+    }
+}
+
+function formatNotificationTimeAgo(isoStr) {
+    if (!isoStr) return '';
+    const dt = new Date(isoStr);
+    if (isNaN(dt.getTime())) return '';
+    const diffMins = Math.floor((Date.now() - dt.getTime()) / 60000);
+    if (diffMins < 1) return 'Hace un momento';
+    if (diffMins < 60) return `Hace ${diffMins} min`;
+    const diffHours = Math.floor(diffMins / 60);
+    if (diffHours < 24) return `Hace ${diffHours} h`;
+    const diffDays = Math.floor(diffHours / 24);
+    if (diffDays === 1) return 'Ayer';
+    if (diffDays < 7) return `Hace ${diffDays} días`;
+    return dt.toLocaleDateString('es-PY', { day: 'numeric', month: 'short' });
+}
+
+function renderNotificationsList() {
+    const container = document.getElementById('notifications-list-container');
+    if (!container) return;
+
+    if (!currentUserPublisherId) {
+        container.innerHTML = '<div style="text-align:center; padding:25px 12px; color:#666; font-size:0.9em;">Esta cuenta de administrador no tiene un perfil de publicador vinculado.</div>';
+        return;
+    }
+
+    if (!userNotificationsCache || userNotificationsCache.length === 0) {
+        container.innerHTML = `
+          <div style="text-align: center; padding: 30px 15px; background: #f8fafd; border-radius: 12px; border: 1px dashed #cbd5e0;">
+            <span class="material-symbols-outlined" style="font-size: 38px; color: #a0aec0; margin-bottom: 6px;">notifications_off</span>
+            <p style="margin: 0; color: #666; font-size: 0.92em;">No tienes notificaciones registradas por ahora.</p>
+          </div>
+        `;
+        return;
+    }
+
+    container.innerHTML = userNotificationsCache.slice(0, 40).map(notif => {
+        const isUnread = !notif.read;
+        let icon = 'notifications';
+        let accent = '#5d7aa9';
+        if (notif.type === 'report_reminder') { icon = 'assignment_late'; accent = '#d97706'; }
+        else if (notif.type === 'shift_assigned' || notif.type === 'schedule_published') { icon = 'event_available'; accent = '#28a745'; }
+        else if (notif.type === 'shift_removed' || notif.type === 'shift_deleted') { icon = 'event_busy'; accent = '#dc3545'; }
+        else if (notif.type === 'partner_joined' || notif.type === 'partner_left') { icon = 'group'; accent = '#2b6cb0'; }
+
+        const bg = isUnread ? '#f0f7ff' : '#ffffff';
+        const border = isUnread ? '#b8d4f5' : '#e2e8f0';
+        const timeLabel = formatNotificationTimeAgo(notif.createdAt);
+
+        let actionBtnHtml = '';
+        if (notif.type === 'report_reminder' && notif.shiftId) {
+            actionBtnHtml = `
+              <button type="button" onclick="handleNotificationReportClick('${notif.id}', '${notif.shiftId}')" style="margin-top: 8px; background: #f59f00; color: white; border: none; padding: 6px 12px; border-radius: 6px; font-size: 0.82em; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 5px;">
+                <span class="material-symbols-outlined" style="font-size: 16px;">edit_note</span> Llenar Informe de Turno
+              </button>
+            `;
+        } else if (notif.type === 'schedule_published' || notif.type === 'shift_assigned' || notif.type === 'daily_reminder') {
+            actionBtnHtml = `
+              <button type="button" onclick="handleNotificationGoToShifts('${notif.id}')" style="margin-top: 8px; background: #eef4ff; color: #2c5282; border: 1px solid #cdddf7; padding: 5px 11px; border-radius: 6px; font-size: 0.8em; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;">
+                <span class="material-symbols-outlined" style="font-size: 15px;">calendar_today</span> Ver Mis Turnos
+              </button>
+            `;
+        }
+
+        return `
+          <div onclick="markNotificationAsRead('${notif.id}')" style="background: ${bg}; border: 1px solid ${border}; border-left: 4px solid ${accent}; border-radius: 10px; padding: 12px 14px; display: flex; gap: 11px; align-items: flex-start; cursor: pointer; transition: background 0.15s;">
+            <span class="material-symbols-outlined" style="color: ${accent}; font-size: 22px; margin-top: 2px; flex-shrink: 0;">${icon}</span>
+            <div style="flex: 1; min-width: 0;">
+              <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;">
+                <strong style="color: #2d3748; font-size: 0.93em;">${notif.title || 'Notificación'}</strong>
+                <span style="font-size: 0.75em; color: #718096; white-space: nowrap;">${timeLabel}</span>
+              </div>
+              <p style="margin: 4px 0 0 0; color: #4a5568; font-size: 0.86em; line-height: 1.4;">${notif.body || ''}</p>
+              ${actionBtnHtml}
+            </div>
+            ${isUnread ? `<span title="No leída" style="width: 9px; height: 9px; border-radius: 50%; background: #0d6efd; flex-shrink: 0; margin-top: 6px;"></span>` : ''}
+          </div>
+        `;
+    }).join('');
+}
+
+function openNotificationsModal() {
+    const modal = document.getElementById('notifications-center-modal');
+    if (!modal) return;
+    modal.style.display = 'flex';
+    renderNotificationsList();
+}
+
+function closeNotificationsModal() {
+    const modal = document.getElementById('notifications-center-modal');
+    if (modal) modal.style.display = 'none';
+}
+
+async function markNotificationAsRead(notifId) {
+    if (!notifId) return;
+    const item = userNotificationsCache.find(n => n.id === notifId);
+    if (item && item.read) return;
+    if (item) item.read = true;
+    updateNotificationBellBadges(userNotificationsCache.filter(n => !n.read).length);
+    renderNotificationsList();
+    try {
+        await db.collection('notifications').doc(notifId).update({ read: true });
+    } catch (e) {}
+}
+
+async function markAllNotificationsAsRead() {
+    const unread = userNotificationsCache.filter(n => !n.read);
+    if (unread.length === 0) {
+        showToast("Todas las notificaciones ya están marcadas como leídas.", "info");
+        return;
+    }
+    unread.forEach(n => { n.read = true; });
+    updateNotificationBellBadges(0);
+    renderNotificationsList();
+    try {
+        const batch = db.batch();
+        unread.forEach(n => {
+            batch.update(db.collection('notifications').doc(n.id), { read: true });
+        });
+        await batch.commit();
+        showToast("Notificaciones marcadas como leídas.");
+    } catch (e) {
+        console.warn("Error marking all notifications as read:", e);
+    }
+}
+
+async function clearReadNotifications() {
+    const readItems = userNotificationsCache.filter(n => n.read);
+    if (readItems.length === 0) {
+        showToast("No hay notificaciones leídas para limpiar.", "info");
+        return;
+    }
+    userNotificationsCache = userNotificationsCache.filter(n => !n.read);
+    renderNotificationsList();
+    try {
+        const batch = db.batch();
+        readItems.forEach(n => {
+            batch.delete(db.collection('notifications').doc(n.id));
+        });
+        await batch.commit();
+        showToast("Notificaciones leídas eliminadas.");
+    } catch (e) {
+        console.warn("Error clearing read notifications:", e);
+    }
+}
+
+async function handleNotificationReportClick(notifId, shiftId) {
+    await markNotificationAsRead(notifId);
+    closeNotificationsModal();
+    if (currentAppMode === 'admin') {
+        await switchAppMode('publisher');
+    }
+    switchTab('mine');
+    setTimeout(() => {
+        openShiftReportModal(shiftId);
+    }, 150);
+}
+
+async function handleNotificationGoToShifts(notifId) {
+    await markNotificationAsRead(notifId);
+    closeNotificationsModal();
+    if (currentAppMode === 'admin') {
+        await switchAppMode('publisher');
+    }
+    switchTab('mine');
+}
+
+// Client-side verification for shifts that ended >= 30 minutes ago without a report
+// Ensures an In-App notification and friendly reminder are generated even if Cloud Functions cron hasn't run yet
+async function checkAndTriggerClientPostShiftReminders(pendingShifts) {
+    if (!currentUserPublisherId || !Array.isArray(pendingShifts) || pendingShifts.length === 0) return;
+
+    const todayStr = getTodayString();
+    const eligibleShifts = pendingShifts.filter(s =>
+        s &&
+        s.id &&
+        s.id !== '__demo_report_shift__' &&
+        s.date >= todayStr &&
+        hasThirtyMinutesPassedSinceShiftEnd(s) &&
+        !getMyReportForShift(s)
+    );
+
+    if (eligibleShifts.length === 0) return;
+
+    for (const shift of eligibleShifts) {
+        const dedupeId = `report_reminder_${shift.id}_${currentUserPublisherId}`;
+        const localDedupeKey = `ppam_rep_rem_${dedupeId}`;
+        const sessionToastKey = `ppam_30m_toast_${dedupeId}`;
+
+        const alreadyInMemory = Array.isArray(userNotificationsList) && userNotificationsList.some(
+            n => n.id === dedupeId || (n.type === 'report_reminder' && n.shiftId === shift.id)
+        );
+        if (alreadyInMemory || localStorage.getItem(localDedupeKey)) {
+            continue;
+        }
+
+        try {
+            const notifRef = db.collection('notifications').doc(dedupeId);
+            const snap = await notifRef.get();
+            if (!snap.exists) {
+                const title = '📝 ¡Recuerda tu Informe de Turno!';
+                const body = `Esperamos que hayas tenido un excelente turno en ${shift.location} (${shift.time}). Cuando puedas, por favor completa tu breve informe en la aplicación.`;
+                await notifRef.set({
+                    publisherId: currentUserPublisherId,
+                    title: title,
+                    body: body,
+                    type: 'report_reminder',
+                    shiftId: shift.id,
+                    read: false,
+                    createdAt: new Date().toISOString()
+                });
+                localStorage.setItem(localDedupeKey, '1');
+                if (!sessionStorage.getItem(sessionToastKey)) {
+                    sessionStorage.setItem(sessionToastKey, '1');
+                    showToast(`📝 Recuerda llenar el informe de tu turno en ${shift.location} (${shift.time}).`, 'info');
+                }
+            } else {
+                localStorage.setItem(localDedupeKey, '1');
+            }
+        } catch (err) {
+            console.warn("Could not create client post-shift reminder:", err);
+        }
+    }
+}
+
+window.openNotificationsModal = openNotificationsModal;
+window.closeNotificationsModal = closeNotificationsModal;
+window.markNotificationAsRead = markNotificationAsRead;
+window.markAllNotificationsAsRead = markAllNotificationsAsRead;
+window.clearReadNotifications = clearReadNotifications;
+window.handleNotificationReportClick = handleNotificationReportClick;
+window.handleNotificationGoToShifts = handleNotificationGoToShifts;
+
 
 

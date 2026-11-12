@@ -644,6 +644,7 @@
         <div class="tab" onclick="switchAdminTab('schedule')" id="tab-btn-schedule"><span class="material-symbols-outlined">calendar_month</span> Generador</div>
         <div class="tab" onclick="switchAdminTab('availability')" id="tab-btn-availability"><span class="material-symbols-outlined">event_available</span> Disponibilidad</div>
         <div class="tab" onclick="switchAdminTab('reports')" id="tab-btn-reports"><span class="material-symbols-outlined">assignment</span> Informes</div>
+        <div class="tab" onclick="switchAdminTab('notifications')" id="tab-btn-notifications"><span class="material-symbols-outlined">campaign</span> Notificaciones</div>
     </div>
 
     <div id="tab-users" class="tab-content active">
@@ -1164,6 +1165,167 @@
         </div>
     </div>
 
+    <div id="tab-notifications" class="tab-content">
+        <!-- Module 1: On-Demand Custom Broadcast Notification -->
+        <div class="panel" style="margin-bottom: 24px;">
+            <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; border-bottom: 1px solid #f0f0f0; padding-bottom: 16px; margin-bottom: 18px;">
+                <div>
+                    <h3 style="margin: 0; color: #2c5282; display: flex; align-items: center; gap: 8px; font-size: 1.3em;">
+                        <span class="material-symbols-outlined" style="color: #5d7aa9;">send</span> Enviar Notificación Bajo Demanda
+                    </h3>
+                    <p style="color: #666; font-size: 0.92em; margin: 5px 0 0 0;">Envía un aviso personalizado al instante a todos los publicadores, a un grupo específico o a personas seleccionadas.</p>
+                </div>
+            </div>
+
+            <!-- Step 1: Audience / Recipients -->
+            <div class="form-group" style="margin-bottom: 18px;">
+                <label style="margin-bottom: 8px; color: #2c5282; font-size: 0.95em;">1. ¿A quiénes deseas enviar este aviso?</label>
+                <div id="manual-notif-audience-btns" style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px;">
+                    <button type="button" data-audience="active" onclick="setManualNotifAudience('active')" class="btn-action" style="background: #5d7aa9; color: white; border: 1px solid #5d7aa9; padding: 8px 14px; font-size: 0.86em;">
+                        ✅ Todos los Activos
+                    </button>
+                    <button type="button" data-audience="today_shifts" onclick="setManualNotifAudience('today_shifts')" class="btn-action" style="background: #fff; color: #444; border: 1px solid #d0d7de; padding: 8px 14px; font-size: 0.86em;">
+                        📅 Con Turno Hoy
+                    </button>
+                    <button type="button" data-audience="trainee" onclick="setManualNotifAudience('trainee')" class="btn-action" style="background: #fff; color: #444; border: 1px solid #d0d7de; padding: 8px 14px; font-size: 0.86em;">
+                        ⚠️ En Entrenamiento
+                    </button>
+                    <button type="button" data-audience="inactive" onclick="setManualNotifAudience('inactive')" class="btn-action" style="background: #fff; color: #444; border: 1px solid #d0d7de; padding: 8px 14px; font-size: 0.86em;">
+                        ⏸️ Inactivos (En pausa)
+                    </button>
+                    <button type="button" data-audience="all" onclick="setManualNotifAudience('all')" class="btn-action" style="background: #fff; color: #444; border: 1px solid #d0d7de; padding: 8px 14px; font-size: 0.86em;">
+                        👥 Todos (Directorio completo)
+                    </button>
+                    <button type="button" data-audience="custom" onclick="setManualNotifAudience('custom')" class="btn-action" style="background: #fff; color: #444; border: 1px solid #d0d7de; padding: 8px 14px; font-size: 0.86em;">
+                        ☑️ Selección Individual
+                    </button>
+                </div>
+
+                <div style="background: #f8fafd; border: 1px solid #dce4ee; border-radius: 10px; padding: 14px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px;">
+                        <div style="font-size: 0.9em; color: #2c5282; font-weight: 600;">
+                            Destinatarios seleccionados: <span id="manual-notif-selected-count" style="font-variant-numeric: tabular-nums; background: #eef4ff; border: 1px solid #cdddf7; padding: 2px 8px; border-radius: 6px; font-weight: 700;">0</span>
+                        </div>
+                        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                            <button type="button" onclick="toggleManualNotifRecipientDrawer()" id="btn-toggle-recipient-drawer" style="background: #fff; color: #2c5282; border: 1px solid #cdd8e6; padding: 5px 10px; border-radius: 6px; font-size: 0.8em; font-weight: 600; cursor: pointer;">
+                                Ver / Editar lista individual ▾
+                            </button>
+                            <button type="button" onclick="selectAllVisibleManualNotifRecipients(true)" style="background: #eef4ff; color: #2c5282; border: 1px solid #cdddf7; padding: 5px 10px; border-radius: 6px; font-size: 0.8em; font-weight: 600; cursor: pointer;">
+                                Marcar visibles
+                            </button>
+                            <button type="button" onclick="selectAllVisibleManualNotifRecipients(false)" style="background: #fff; color: #666; border: 1px solid #ddd; padding: 5px 10px; border-radius: 6px; font-size: 0.8em; font-weight: 600; cursor: pointer;">
+                                Desmarcar todos
+                            </button>
+                        </div>
+                    </div>
+
+                    <div id="manual-notif-recipient-drawer" style="display: none; border-top: 1px solid #e2e8f0; padding-top: 12px; margin-top: 8px;">
+                        <div class="search-wrapper" style="margin-bottom: 10px;">
+                            <span class="material-symbols-outlined search-icon" style="font-size: 18px;">search</span>
+                            <input type="text" id="manual-notif-pub-search" class="search-box" style="padding: 9px 12px 9px 38px; font-size: 14px; margin-bottom: 0;" placeholder="Buscar publicador por nombre..." oninput="renderManualNotifRecipientsList()">
+                        </div>
+                        <div id="manual-notif-recipients-list" style="max-height: 230px; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px; padding-right: 4px;">
+                            <p style="color: #666; font-size: 0.88em; margin: 0;">Cargando publicadores...</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Step 2: Delivery Channels -->
+            <div class="form-group" style="margin-bottom: 18px;">
+                <label style="margin-bottom: 8px; color: #2c5282; font-size: 0.95em;">2. ¿Por qué canales deseas enviarlo?</label>
+                <div style="display: flex; gap: 12px; flex-wrap: wrap;">
+                    <label style="display: inline-flex; align-items: center; gap: 8px; background: #f8fafd; border: 1px solid #dce4ee; padding: 10px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 0.9em; color: #333; margin: 0;">
+                        <input type="checkbox" id="manual-chan-inapp" checked style="width: 17px; height: 17px; accent-color: #5d7aa9; margin: 0;">
+                        <span class="material-symbols-outlined" style="font-size: 19px; color: #5d7aa9;">notifications</span>
+                        <span>Campanita (En la App)</span>
+                    </label>
+                    <label style="display: inline-flex; align-items: center; gap: 8px; background: #f8fafd; border: 1px solid #dce4ee; padding: 10px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 0.9em; color: #333; margin: 0;">
+                        <input type="checkbox" id="manual-chan-push" checked style="width: 17px; height: 17px; accent-color: #28a745; margin: 0;">
+                        <span class="material-symbols-outlined" style="font-size: 19px; color: #28a745;">smartphone</span>
+                        <span>Notificación Push (Celular / PC)</span>
+                    </label>
+                    <label style="display: inline-flex; align-items: center; gap: 8px; background: #f8fafd; border: 1px solid #dce4ee; padding: 10px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 0.9em; color: #333; margin: 0;">
+                        <input type="checkbox" id="manual-chan-email" checked style="width: 17px; height: 17px; accent-color: #d97706; margin: 0;">
+                        <span class="material-symbols-outlined" style="font-size: 19px; color: #d97706;">mail</span>
+                        <span>Correo Electrónico</span>
+                    </label>
+                </div>
+            </div>
+
+            <!-- Step 3: Custom Title & Body -->
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px; align-items: start;">
+                <div>
+                    <div class="form-group" style="margin-bottom: 12px;">
+                        <label for="manual-notif-title" style="color: #2c5282;">3. Título de la Notificación</label>
+                        <input type="text" id="manual-notif-title" placeholder="Ej. Aviso Importante sobre Turnos 📢" oninput="updateManualNotifPreview()">
+                    </div>
+                    <div class="form-group" style="margin-bottom: 10px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
+                            <label for="manual-notif-body" style="margin: 0; color: #2c5282;">Mensaje Personalizado</label>
+                            <button type="button" onclick="insertVariableIntoManualNotif('{nombre}')" style="background: #eef4ff; color: #2c5282; border: 1px solid #cdddf7; padding: 3px 9px; border-radius: 6px; font-size: 0.78em; font-weight: 600; cursor: pointer;">
+                                + Insertar {nombre}
+                            </button>
+                        </div>
+                        <textarea id="manual-notif-body" rows="3" style="width: 100%; padding: 12px; border: 1px solid #ddd; border-radius: 6px; box-sizing: border-box; font-size: 15px; font-family: inherit; resize: vertical;" placeholder="Hola {nombre}, escribe aquí el aviso que deseas enviar..." oninput="updateManualNotifPreview()"></textarea>
+                    </div>
+                </div>
+
+                <!-- Live Preview Box -->
+                <div style="background: #f8fafd; border: 1px solid #dce4ee; border-radius: 10px; padding: 15px;">
+                    <div style="font-size: 0.78em; font-weight: 700; color: #5d7aa9; text-transform: uppercase; letter-spacing: 0.4px; margin-bottom: 8px;">
+                        Vista Previa del Aviso (Ejemplo para "Juan")
+                    </div>
+                    <div style="background: #fff; border: 1px solid #cbd5e0; border-radius: 8px; padding: 12px 14px; display: flex; gap: 10px; align-items: flex-start;">
+                        <span class="material-symbols-outlined" style="color: #5d7aa9; font-size: 22px; margin-top: 2px;">campaign</span>
+                        <div style="flex: 1; min-width: 0;">
+                            <div id="manual-notif-preview-title" style="font-weight: 700; color: #2d3748; font-size: 0.94em;">Aviso Importante sobre Turnos 📢</div>
+                            <div id="manual-notif-preview-body" style="color: #4a5568; font-size: 0.86em; margin-top: 4px; line-height: 1.45; white-space: pre-wrap;">Hola Juan, escribe aquí el aviso que deseas enviar...</div>
+                        </div>
+                    </div>
+                    <div style="margin-top: 14px; display: flex; justify-content: flex-end;">
+                        <button type="button" id="btn-send-manual-notif" onclick="sendManualAdminNotification()" class="btn-action btn-success" style="padding: 11px 20px; width: 100%;">
+                            <span class="material-symbols-outlined" style="font-size: 19px;">send</span> Enviar Notificación Ahora
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Module 2: Automatic Notification Scenarios & Rules -->
+        <div class="panel">
+            <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; border-bottom: 1px solid #f0f0f0; padding-bottom: 16px; margin-bottom: 18px;">
+                <div>
+                    <h3 style="margin: 0; color: #2c5282; display: flex; align-items: center; gap: 8px; font-size: 1.3em;">
+                        <span class="material-symbols-outlined" style="color: #5d7aa9;">tune</span> Escenarios Automáticos del Sistema (8 Escenarios)
+                    </h3>
+                    <p style="color: #666; font-size: 0.92em; margin: 5px 0 0 0;">
+                        Aquí están todas las notificaciones que reciben los publicadores y cuándo se envían. Puedes pausar o activar cualquiera, elegir sus canales, ajustar horarios o cambiar su texto.
+                    </p>
+                </div>
+                <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                    <button type="button" onclick="resetAllNotificationScenariosToDefault()" class="btn-action" style="background: #f8f9fa; color: #555; border: 1px solid #ccc; padding: 9px 14px; font-size: 0.85em;">
+                        <span class="material-symbols-outlined" style="font-size: 18px;">restart_alt</span> Restaurar Originales
+                    </button>
+                    <button type="button" id="btn-save-notif-settings-top" onclick="saveAdminNotificationSettings()" class="btn-action btn-primary" style="padding: 9px 18px; font-size: 0.9em;">
+                        <span class="material-symbols-outlined" style="font-size: 18px;">save</span> Guardar Configuración
+                    </button>
+                </div>
+            </div>
+
+            <div id="admin-notif-scenarios-container" style="display: flex; flex-direction: column; gap: 16px;">
+                <p style="color: #666; text-align: center;">Cargando configuración de notificaciones...</p>
+            </div>
+
+            <div style="margin-top: 22px; padding-top: 16px; border-top: 1px solid #f0f0f0; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+                <span id="admin-notif-save-status" style="font-size: 0.88em; color: #666;">Los valores originales están activos por defecto hasta que guardes un cambio.</span>
+                <button type="button" id="btn-save-notif-settings-bottom" onclick="saveAdminNotificationSettings()" class="btn-action btn-primary" style="padding: 11px 24px;">
+                    <span class="material-symbols-outlined" style="font-size: 19px;">save</span> Guardar Configuración de Escenarios
+                </button>
+            </div>
+        </div>
+    </div>
+
     <div id="stats-modal" class="modal">
       <div class="modal-content" style="max-width: 600px;">
           <span class="close-modal" onclick="closeDraftStatsModal()"><span class="material-symbols-outlined">close</span></span>
@@ -1306,7 +1468,7 @@
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-messaging-compat.js"></script>
 <script src="firebase-config.js"></script>
 <script>window.PPAM_UNIFIED_APP = true;</script>
-<script src="app.js?v=21"></script>
-<script src="app-admin.js?v=21"></script>
+<script src="app.js?v=23"></script>
+<script src="app-admin.js?v=23"></script>
 </body>
 </html>

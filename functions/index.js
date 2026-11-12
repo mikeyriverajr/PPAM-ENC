@@ -128,6 +128,148 @@ async function getPubNames(userIds) {
     return names.join(', ');
 }
 
+// Default scenarios (100% identical to original hardcoded values)
+const DEFAULT_NOTIFICATION_SCENARIOS = {
+    schedule_published: {
+        enabled: true,
+        channels: { inApp: true, push: true, email: true },
+        title: '¡Nuevo Programa Publicado! 📅',
+        body: 'Se ha publicado el programa ({periodo}). Tienes {cantidad} {turnos_texto}. Ingresa a la aplicación para revisarlos.'
+    },
+    shift_assigned: {
+        enabled: true,
+        channels: { inApp: true, push: true, email: true },
+        title: '¡Nuevo Turno Asignado! 📅',
+        body: 'Tienes un nuevo turno el {fecha} en {ubicacion} ({horario}).'
+    },
+    partner_joined: {
+        enabled: true,
+        channels: { inApp: true, push: true, email: true },
+        title: 'Nuevo compañero de turno 👋',
+        body: '{companero} se ha unido a tu turno del {fecha} en {ubicacion}.'
+    },
+    shift_removed: {
+        enabled: true,
+        channels: { inApp: true, push: true, email: true },
+        title: 'Turno Modificado ⚠️',
+        body: 'Ya no estás asignado al turno del {fecha} en {ubicacion}.'
+    },
+    partner_left: {
+        enabled: true,
+        channels: { inApp: true, push: true, email: true },
+        title: 'Cambio en tu turno ⚠️',
+        body: '{companero} ya no está en tu turno del {fecha} en {ubicacion}.'
+    },
+    shift_deleted: {
+        enabled: true,
+        channels: { inApp: true, push: true, email: true },
+        title: 'Turno Cancelado ❌',
+        body: 'Tu turno del {fecha} en {ubicacion} ha sido eliminado del programa.'
+    },
+    daily_reminder: {
+        enabled: true,
+        daysBefore: 1,
+        sendHour: 8,
+        channels: { inApp: true, push: true, email: true },
+        title: 'Recordatorio de Turno 📅',
+        body: 'Hola {nombre}, recuerda que tienes un turno mañana en {ubicacion} ({horario}).'
+    },
+    report_reminder: {
+        enabled: true,
+        timingMode: 'same_day',
+        delayMinutes: 30,
+        daysAfter: 1,
+        sendHour: 9,
+        channels: { inApp: true, push: true, email: true },
+        title: '📝 ¡Recuerda tu Informe de Turno!',
+        body: 'Esperamos que hayas tenido un excelente turno en {ubicacion} ({horario}). Cuando puedas, por favor entra a la aplicación para completar tu breve informe de turno.'
+    }
+};
+
+function getCuandoPhraseForDaysBefore(daysBefore, formattedDate = '') {
+    const parsed = parseInt(daysBefore, 10);
+    const days = !isNaN(parsed) ? parsed : 1;
+    if (days === 0) return 'hoy';
+    if (days === 1) return 'mañana';
+    return formattedDate ? `en ${days} días (el ${formattedDate})` : `en ${days} días`;
+}
+
+async function getNotificationScenarios() {
+    const db = admin.firestore();
+    let savedScenarios = {};
+    try {
+        const snap = await db.collection('settings').doc('notifications').get();
+        if (snap.exists && snap.data() && snap.data().scenarios) {
+            savedScenarios = snap.data().scenarios;
+        }
+    } catch (e) {
+        console.warn('[CEREBRO] Usando configuración de notificaciones por defecto:', e.message);
+    }
+
+    const result = {};
+    for (const key of Object.keys(DEFAULT_NOTIFICATION_SCENARIOS)) {
+        const def = DEFAULT_NOTIFICATION_SCENARIOS[key];
+        const saved = savedScenarios[key] || {};
+        result[key] = {
+            enabled: typeof saved.enabled === 'boolean' ? saved.enabled : def.enabled,
+            channels: {
+                inApp: saved.channels && typeof saved.channels.inApp === 'boolean' ? saved.channels.inApp : def.channels.inApp,
+                push: saved.channels && typeof saved.channels.push === 'boolean' ? saved.channels.push : def.channels.push,
+                email: saved.channels && typeof saved.channels.email === 'boolean' ? saved.channels.email : def.channels.email
+            },
+            title: typeof saved.title === 'string' && saved.title.trim() ? saved.title : def.title,
+            body: typeof saved.body === 'string' && saved.body.trim() ? saved.body : def.body
+        };
+        if (def.daysBefore !== undefined) {
+            const parsedDays = parseInt(saved.daysBefore, 10);
+            result[key].daysBefore = !isNaN(parsedDays) && parsedDays >= 0 && parsedDays <= 14 ? parsedDays : def.daysBefore;
+        }
+        if (def.sendHour !== undefined) {
+            const parsedHour = parseInt(saved.sendHour, 10);
+            result[key].sendHour = !isNaN(parsedHour) && parsedHour >= 0 && parsedHour <= 23 ? parsedHour : def.sendHour;
+        }
+        if (def.timingMode !== undefined) {
+            result[key].timingMode = saved.timingMode === 'next_days' ? 'next_days' : 'same_day';
+        }
+        if (def.delayMinutes !== undefined) {
+            const parsedDelay = parseInt(saved.delayMinutes, 10);
+            result[key].delayMinutes = !isNaN(parsedDelay) && parsedDelay >= 5 && parsedDelay <= 720 ? parsedDelay : def.delayMinutes;
+        }
+        if (def.daysAfter !== undefined) {
+            const parsedAfter = parseInt(saved.daysAfter, 10);
+            result[key].daysAfter = !isNaN(parsedAfter) && parsedAfter >= 1 && parsedAfter <= 7 ? parsedAfter : def.daysAfter;
+        }
+    }
+    return result;
+}
+
+function renderTemplate(templateStr, vars = {}, options = {}) {
+    if (!templateStr || typeof templateStr !== 'string') return '';
+    const fechaVal = vars.fecha || '';
+    const cuandoVal = vars.cuando || (options.daysBefore !== undefined ? getCuandoPhraseForDaysBefore(options.daysBefore, fechaVal) : 'mañana');
+
+    let formatted = templateStr
+        .replace(/\{nombre\}/gi, vars.nombre || 'hermano(a)')
+        .replace(/\{cuando\}/gi, cuandoVal)
+        .replace(/\{ubicacion\}/gi, vars.ubicacion || 'Local')
+        .replace(/\{fecha\}/gi, fechaVal)
+        .replace(/\{horario\}/gi, vars.horario || '')
+        .replace(/\{companero\}/gi, vars.companero || 'Un publicador')
+        .replace(/\{periodo\}/gi, vars.periodo || 'el nuevo periodo')
+        .replace(/\{cantidad\}/gi, vars.cantidad !== undefined ? String(vars.cantidad) : '1')
+        .replace(/\{turnos_texto\}/gi, vars.turnos_texto || 'turnos asignados');
+
+    if (options.adaptManana && options.daysBefore !== undefined && parseInt(options.daysBefore, 10) !== 1) {
+        formatted = formatted.replace(/\bmañana\b/gi, match => {
+            const isCapitalized = match[0] === match[0].toUpperCase();
+            if (!isCapitalized) return cuandoVal;
+            return cuandoVal.charAt(0).toUpperCase() + cuandoVal.slice(1);
+        });
+    }
+
+    return formatted;
+}
+
 exports.notifyShiftChanges = functions.firestore
     .document('shifts/{shiftId}')
     .onWrite(async (change, context) => {
@@ -140,12 +282,26 @@ exports.notifyShiftChanges = functions.firestore
             if (data.suppressBulkNotification) {
                 return null;
             }
+            const scenarios = await getNotificationScenarios();
+            const delScen = scenarios.shift_deleted;
+            if (!delScen || delScen.enabled === false) {
+                return null;
+            }
             const realBefore = getRealParticipantIds(data.participants);
             return notifyUsers(
                 realBefore,
-                'Turno Cancelado ❌',
-                `Tu turno del ${formatSpanishDate(data.date)} en ${data.location} ha sido eliminado del programa.`,
-                { type: 'shift_deleted', shiftId }
+                delScen.title,
+                delScen.body,
+                {
+                    type: 'shift_deleted',
+                    shiftId,
+                    channels: delScen.channels,
+                    templateVars: {
+                        fecha: formatSpanishDate(data.date),
+                        ubicacion: data.location || '',
+                        horario: data.time || ''
+                    }
+                }
             );
         }
 
@@ -178,32 +334,58 @@ exports.notifyShiftChanges = functions.firestore
         const removed = beforeParticipants.filter(uid => !afterParticipants.includes(uid));
         const kept = afterParticipants.filter(uid => beforeParticipants.includes(uid)); // The remaining partners
 
+        if (added.length === 0 && removed.length === 0) {
+            console.log("[CEREBRO] Nadie fue agregado ni removido. Ignorando.");
+            return null;
+        }
+
+        const scenarios = await getNotificationScenarios();
         const promises = [];
 
         // 1. Handle New Additions
         if (added.length > 0) {
-            // Avoid redundant push/email to a user who just claimed the shift themselves, or notify them cleanly
             const addedToNotify = actorPubId ? added.filter(uid => uid !== actorPubId) : added;
-            if (addedToNotify.length > 0) {
+            const assignScen = scenarios.shift_assigned;
+            if (addedToNotify.length > 0 && assignScen && assignScen.enabled !== false) {
                 console.log(`[CEREBRO] Notificando a ${addedToNotify.length} nuevos asignados.`);
                 promises.push(notifyUsers(
                     addedToNotify,
-                    '¡Nuevo Turno Asignado! 📅',
-                    `Tienes un nuevo turno el ${formatSpanishDate(afterData.date)} en ${afterData.location} (${afterData.time}).`,
-                    { type: 'shift_assigned', shiftId }
+                    assignScen.title,
+                    assignScen.body,
+                    {
+                        type: 'shift_assigned',
+                        shiftId,
+                        channels: assignScen.channels,
+                        templateVars: {
+                            fecha: formatSpanishDate(afterData.date),
+                            ubicacion: afterData.location || '',
+                            horario: afterData.time || ''
+                        }
+                    }
                 ));
             }
 
             // Notify the partners who were already there
             const keptToNotify = actorPubId ? kept.filter(uid => uid !== actorPubId) : kept;
-            if (keptToNotify.length > 0) {
+            const joinedScen = scenarios.partner_joined;
+            if (keptToNotify.length > 0 && joinedScen && joinedScen.enabled !== false) {
                 const addedNames = await getPubNames(added);
                 if (addedNames) {
                     promises.push(notifyUsers(
                         keptToNotify,
-                        'Nuevo compañero de turno 👋',
-                        `${addedNames} se ha unido a tu turno del ${formatSpanishDate(afterData.date)} en ${afterData.location}.`,
-                        { type: 'partner_joined', shiftId }
+                        joinedScen.title,
+                        joinedScen.body,
+                        {
+                            type: 'partner_joined',
+                            shiftId,
+                            channels: joinedScen.channels,
+                            templateVars: {
+                                companero: addedNames,
+                                fecha: formatSpanishDate(afterData.date),
+                                ubicacion: afterData.location || '',
+                                horario: afterData.time || ''
+                            }
+                        }
                     ));
                 }
             }
@@ -212,33 +394,50 @@ exports.notifyShiftChanges = functions.firestore
         // 2. Handle Removals
         if (removed.length > 0) {
             const removedToNotify = actorPubId ? removed.filter(uid => uid !== actorPubId) : removed;
-            if (removedToNotify.length > 0) {
+            const removedScen = scenarios.shift_removed;
+            if (removedToNotify.length > 0 && removedScen && removedScen.enabled !== false) {
                 console.log(`[CEREBRO] Notificando a ${removedToNotify.length} removidos.`);
                 promises.push(notifyUsers(
                     removedToNotify,
-                    'Turno Modificado ⚠️',
-                    `Ya no estás asignado al turno del ${formatSpanishDate(beforeData.date)} en ${beforeData.location}.`,
-                    { type: 'shift_removed', shiftId }
+                    removedScen.title,
+                    removedScen.body,
+                    {
+                        type: 'shift_removed',
+                        shiftId,
+                        channels: removedScen.channels,
+                        templateVars: {
+                            fecha: formatSpanishDate(beforeData.date),
+                            ubicacion: beforeData.location || '',
+                            horario: beforeData.time || ''
+                        }
+                    }
                 ));
             }
 
             // Notify the partners left behind
             const keptToNotify = actorPubId ? kept.filter(uid => uid !== actorPubId) : kept;
-            if (keptToNotify.length > 0) {
+            const leftScen = scenarios.partner_left;
+            if (keptToNotify.length > 0 && leftScen && leftScen.enabled !== false) {
                 const removedNames = await getPubNames(removed);
                 if (removedNames) {
                     promises.push(notifyUsers(
                         keptToNotify,
-                        'Cambio en tu turno ⚠️',
-                        `${removedNames} ya no está en tu turno del ${formatSpanishDate(afterData.date)} en ${afterData.location}.`,
-                        { type: 'partner_left', shiftId }
+                        leftScen.title,
+                        leftScen.body,
+                        {
+                            type: 'partner_left',
+                            shiftId,
+                            channels: leftScen.channels,
+                            templateVars: {
+                                companero: removedNames,
+                                fecha: formatSpanishDate(afterData.date),
+                                ubicacion: afterData.location || '',
+                                horario: afterData.time || ''
+                            }
+                        }
                     ));
                 }
             }
-        }
-
-        if (added.length === 0 && removed.length === 0) {
-            console.log("[CEREBRO] Nadie fue agregado ni removido. Ignorando.");
         }
 
         return Promise.all(promises);
@@ -286,10 +485,15 @@ async function sendEmailNotification(email, title, body) {
     }
 }
 
-async function notifyUsers(userIds, title, body, extra = {}) {
+async function notifyUsers(userIds, titleTemplate, bodyTemplate, extra = {}) {
     const cleanIds = getRealParticipantIds(userIds);
     if (cleanIds.length === 0) return null;
     const db = admin.firestore();
+
+    const channels = extra.channels || { inApp: true, push: true, email: true };
+    const allowInApp = channels.inApp !== false && !extra.skipInApp;
+    const allowPush = channels.push !== false;
+    const allowEmail = channels.email !== false;
 
     // Deduplicate user IDs to optimize fetching
     const uniqueUids = Array.from(new Set(cleanIds));
@@ -305,16 +509,25 @@ async function notifyUsers(userIds, title, body, extra = {}) {
             const pubData = pubDoc.data();
             const uid = pubDoc.id;
 
+            const vars = {
+                ...(extra.templateVars || {}),
+                nombre: pubData.firstName || 'hermano(a)'
+            };
+            const title = renderTemplate(titleTemplate, vars);
+            const body = renderTemplate(bodyTemplate, vars);
+
             // 1. Save In-App Notification in Firestore
-            if (!extra.skipInApp) {
+            if (allowInApp) {
                 promises.push(createInAppNotification(uid, title, body, extra));
             }
 
             // 2. Send Push to all registered devices for this publisher
-            promises.push(sendPushToPublisher(uid, pubData, title, body));
+            if (allowPush) {
+                promises.push(sendPushToPublisher(uid, pubData, title, body));
+            }
 
-            // 3. Send Email if enabled
-            if (pubData.emailNotificationsEnabled && pubData.notificationEmail) {
+            // 3. Send Email if enabled (or if forceEmailIfPresent is set for manual broadcasts)
+            if (allowEmail && pubData.notificationEmail && (pubData.emailNotificationsEnabled || extra.forceEmailIfPresent)) {
                 console.log(`[CEREBRO] Enviando Email a: ${pubData.firstName} (${pubData.notificationEmail})`);
                 promises.push(sendEmailNotification(pubData.notificationEmail, title, body));
             }
@@ -341,19 +554,61 @@ exports.notifySchedulePublished = functions.https.onCall(async (data, context) =
         return { success: true, notified: 0 };
     }
 
+    const scenarios = await getNotificationScenarios();
+    const schedScen = scenarios.schedule_published;
+    if (!schedScen || schedScen.enabled === false) {
+        return { success: true, notified: 0, skipped: true };
+    }
+
     const tasks = summaries.map(item => {
         if (!item || !item.publisherId || !item.shiftCount) return Promise.resolve();
         const count = parseInt(item.shiftCount, 10) || 1;
-        const title = '¡Nuevo Programa Publicado! 📅';
-        const body = `Se ha publicado el programa (${periodLabel}). Tienes ${count} ${count === 1 ? 'turno asignado' : 'turnos asignados'}. Ingresa a la aplicación para revisarlos.`;
-        return notifyUsers([item.publisherId], title, body, {
+        const turnosTexto = count === 1 ? 'turno asignado' : 'turnos asignados';
+        return notifyUsers([item.publisherId], schedScen.title, schedScen.body, {
             type: 'schedule_published',
-            skipInApp: Boolean(item.inAppCreatedByClient)
+            channels: schedScen.channels,
+            skipInApp: Boolean(item.inAppCreatedByClient),
+            templateVars: {
+                periodo: periodLabel,
+                cantidad: String(count),
+                turnos_texto: turnosTexto
+            }
         });
     });
 
     await Promise.all(tasks);
     return { success: true, notified: summaries.length };
+});
+
+// On-Demand Custom Broadcast Notification from Admin Notification Command Center
+exports.sendCustomNotification = functions.https.onCall(async (data, context) => {
+    if (!context.auth) {
+        throw new functions.https.HttpsError('unauthenticated', 'Debe iniciar sesión.');
+    }
+    const db = admin.firestore();
+    const callerDoc = await db.collection('users').doc(context.auth.uid).get();
+    const isMasterEmailAdmin = context.auth.token && context.auth.token.email && !context.auth.token.email.endsWith('@ppam.app');
+    if ((!callerDoc.exists || callerDoc.data().role !== 'admin') && !isMasterEmailAdmin) {
+        throw new functions.https.HttpsError('permission-denied', 'Solo administradores pueden enviar notificaciones personalizadas.');
+    }
+
+    const recipientIds = Array.isArray(data.recipientIds) ? data.recipientIds : [];
+    const title = typeof data.title === 'string' ? data.title.trim() : '';
+    const body = typeof data.body === 'string' ? data.body.trim() : '';
+    const channels = data.channels || { inApp: true, push: true, email: true };
+
+    if (recipientIds.length === 0 || !title || !body) {
+        throw new functions.https.HttpsError('invalid-argument', 'Destinatarios, título y mensaje son obligatorios.');
+    }
+
+    await notifyUsers(recipientIds, title, body, {
+        type: 'admin_broadcast',
+        channels: channels,
+        skipInApp: Boolean(data.inAppCreatedByClient),
+        forceEmailIfPresent: Boolean(channels.email)
+    });
+
+    return { success: true, notified: recipientIds.length };
 });
 
 exports.updateShiftLocations = functions.firestore
@@ -403,14 +658,34 @@ exports.updateShiftLocations = functions.firestore
     });
 
 exports.sendDailyReminders = onSchedule({
-    schedule: "0 8 * * *",
+    schedule: "0 * * * *",
     timeZone: "America/Asuncion",
-    timeoutSeconds: 300 // 5 minutes just in case
+    timeoutSeconds: 300
 }, async (event) => {
     const db = admin.firestore();
-
-    // 1. Calculate Tomorrow's Date in Asuncion Timezone
     const now = new Date();
+
+    // Check current hour in America/Asuncion
+    const hourFormatter = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'America/Asuncion',
+        hour: '2-digit',
+        hour12: false
+    });
+    const currentAsuncionHour = parseInt(hourFormatter.format(now), 10);
+
+    const scenarios = await getNotificationScenarios();
+    const dailyScen = scenarios.daily_reminder;
+    if (!dailyScen || dailyScen.enabled === false) {
+        return null;
+    }
+
+    const configuredHour = typeof dailyScen.sendHour === 'number' ? dailyScen.sendHour : 8;
+    const daysBefore = typeof dailyScen.daysBefore === 'number' ? dailyScen.daysBefore : 1;
+    if (currentAsuncionHour !== configuredHour) {
+        return null;
+    }
+
+    // 1. Calculate Target Shift Date in Asuncion Timezone (today + daysBefore)
     const formatter = new Intl.DateTimeFormat('en-CA', {
         timeZone: 'America/Asuncion',
         year: 'numeric',
@@ -418,31 +693,34 @@ exports.sendDailyReminders = onSchedule({
         day: '2-digit'
     });
 
-    // Add 24 hours to 'now' to get tomorrow
-    now.setDate(now.getDate() + 1);
-    const tomorrowStr = formatter.format(now); // en-CA format is YYYY-MM-DD naturally
+    const targetDate = new Date(now.getTime());
+    targetDate.setDate(targetDate.getDate() + daysBefore);
+    const targetDateStr = formatter.format(targetDate);
 
-    console.log(`[CEREBRO] Ejecutando recordatorios para el día: ${tomorrowStr}`);
+    console.log(`[CEREBRO] Ejecutando recordatorios para el día: ${targetDateStr} (Días antes: ${daysBefore}, Hora configurada: ${configuredHour}:00)`);
 
-    // 2. Query Shifts for Tomorrow
+    // 2. Query Shifts for targetDateStr
     const shiftsRef = db.collection('shifts');
-    const snapshot = await shiftsRef.where('date', '==', tomorrowStr).get();
+    const snapshot = await shiftsRef.where('date', '==', targetDateStr).get();
 
     if (snapshot.empty) {
-        console.log('[CEREBRO] No hay turnos programados para mañana.');
+        console.log(`[CEREBRO] No hay turnos programados para ${targetDateStr}.`);
         return null;
     }
 
-    console.log(`[CEREBRO] Encontrados ${snapshot.size} turnos para mañana.`);
+    console.log(`[CEREBRO] Encontrados ${snapshot.size} turnos para ${targetDateStr}.`);
 
     const emailPromises = [];
     const pushPromises = [];
+    const allowInApp = !dailyScen.channels || dailyScen.channels.inApp !== false;
+    const allowPush = !dailyScen.channels || dailyScen.channels.push !== false;
+    const allowEmail = !dailyScen.channels || dailyScen.channels.email !== false;
 
     // Configure Email Transporter
     const gmailEmail = process.env.GMAIL_EMAIL;
     const gmailPassword = process.env.GMAIL_PASSWORD;
     let transporter = null;
-    if (gmailEmail && gmailPassword) {
+    if (allowEmail && gmailEmail && gmailPassword) {
         transporter = nodemailer.createTransport({
             service: 'gmail',
             auth: {
@@ -450,16 +728,19 @@ exports.sendDailyReminders = onSchedule({
                 pass: gmailPassword
             }
         });
-    } else {
+    } else if (allowEmail) {
         console.log("[CEREBRO] ⚠️ Credenciales de Gmail no configuradas en variables de entorno. Omitiendo recordatorios por email.");
     }
+
+    const formattedTargetDate = formatSpanishDate(targetDateStr);
+    const cuandoPhrase = getCuandoPhraseForDaysBefore(daysBefore, formattedTargetDate);
+    const renderOpts = { adaptManana: true, daysBefore };
 
     for (const doc of snapshot.docs) {
         const shiftData = doc.data();
         const participants = getRealParticipantIds(shiftData.participants);
 
         for (const uid of participants) {
-            // Fetch User
             const userDoc = await db.collection('publishers').doc(uid).get();
             if (!userDoc.exists) continue;
 
@@ -467,32 +748,48 @@ exports.sendDailyReminders = onSchedule({
             const locationName = shiftData.location || 'Local';
             const timeSlot = shiftData.time || '--:-- a --:--';
 
-            const title = "Recordatorio de Turno 📅";
-            const body = `Hola ${userData.firstName}, recuerda que tienes un turno mañana en ${locationName} (${timeSlot}).`;
+            const vars = {
+                nombre: userData.firstName || 'hermano(a)',
+                cuando: cuandoPhrase,
+                ubicacion: locationName,
+                horario: timeSlot,
+                fecha: formattedTargetDate
+            };
+
+            const title = renderTemplate(dailyScen.title, vars, renderOpts);
+            const body = renderTemplate(dailyScen.body, vars, renderOpts);
 
             // 0. In-App Notification
-            pushPromises.push(
-                createInAppNotification(uid, title, body, {
-                    type: 'daily_reminder',
-                    shiftId: doc.id,
-                    dedupeKey: `daily_reminder_${doc.id}_${uid}`
-                })
-            );
+            if (allowInApp) {
+                pushPromises.push(
+                    createInAppNotification(uid, title, body, {
+                        type: 'daily_reminder',
+                        shiftId: doc.id,
+                        dedupeKey: `daily_reminder_${doc.id}_${uid}_${daysBefore}d`
+                    })
+                );
+            }
 
             // 1. Push Notification (all devices)
-            pushPromises.push(sendPushToPublisher(uid, userData, title, body));
+            if (allowPush) {
+                pushPromises.push(sendPushToPublisher(uid, userData, title, body));
+            }
 
             // 2. Email Notification
-            if (transporter && userData.emailNotificationsEnabled && userData.notificationEmail) {
+            if (allowEmail && transporter && userData.emailNotificationsEnabled && userData.notificationEmail) {
+                const dateTableLabel = daysBefore === 0
+                    ? `Hoy (${formattedTargetDate})`
+                    : (daysBefore === 1 ? `Mañana (${formattedTargetDate})` : `${formattedTargetDate} (en ${daysBefore} días)`);
+
                 const emailHtml = `
                 <div style="font-family: Arial, sans-serif; padding: 20px; background-color: #f4f4f4; border-radius: 5px;">
-                  <h2 style="color: #333;">📅 Recordatorio de Turno</h2>
+                  <h2 style="color: #333;">${title}</h2>
                   <p>Hola <strong>${userData.firstName}</strong>,</p>
-                  <p>Este es un recordatorio de que tienes un turno programado para mañana.</p>
+                  <p>${body}</p>
                   <table style="width: 100%; max-width: 400px; margin-top: 20px; border-collapse: collapse; background-color: #fff; box-shadow: 0 0 10px rgba(0,0,0,0.1);">
                     <tr><td style="padding: 10px; border-bottom: 1px solid #ddd;"><strong>Ubicación:</strong></td><td style="padding: 10px; border-bottom: 1px solid #ddd;">${locationName}</td></tr>
                     <tr><td style="padding: 10px; border-bottom: 1px solid #ddd;"><strong>Horario:</strong></td><td style="padding: 10px; border-bottom: 1px solid #ddd;">${timeSlot}</td></tr>
-                    <tr><td style="padding: 10px;"><strong>Fecha:</strong></td><td style="padding: 10px;">Mañana (${tomorrowStr})</td></tr>
+                    <tr><td style="padding: 10px;"><strong>Fecha:</strong></td><td style="padding: 10px;">${dateTableLabel}</td></tr>
                   </table>
                   <p style="margin-top: 20px;">
                     <a href="https://ppam-enc.org/" style="background-color: #5d7aa9; color: white; padding: 10px 20px; text-decoration: none; border-radius: 5px; display: inline-block;">Abrir Aplicación</a>
@@ -503,7 +800,7 @@ exports.sendDailyReminders = onSchedule({
                 const mailOptions = {
                     from: `"PPAM Encarnación" <${gmailEmail || 'no-reply@ppam.com'}>`,
                     to: userData.notificationEmail,
-                    subject: "Recordatorio de Turno (Mañana)",
+                    subject: title,
                     html: emailHtml
                 };
 
@@ -545,13 +842,24 @@ function parseShiftEndMinutes(timeStr) {
     return hours * 60 + mins;
 }
 
-// Scheduled Cloud Function: 30 minutes after a shift ends, remind participants to fill out the Informe de Turno
+// Scheduled Cloud Function: After a shift ends (same_day delayMinutes or next_days fixed hour), remind participants to fill out the Informe de Turno
 exports.sendPostShiftReportReminders = onSchedule({
     schedule: "*/15 * * * *",
     timeZone: "America/Asuncion",
     timeoutSeconds: 300
 }, async (event) => {
     const db = admin.firestore();
+    const scenarios = await getNotificationScenarios();
+    const repScen = scenarios.report_reminder;
+    if (!repScen || repScen.enabled === false) {
+        return null;
+    }
+
+    const timingMode = repScen.timingMode === 'next_days' ? 'next_days' : 'same_day';
+    const requiredDelayMinutes = typeof repScen.delayMinutes === 'number' ? repScen.delayMinutes : 30;
+    const daysAfter = typeof repScen.daysAfter === 'number' && repScen.daysAfter >= 1 ? repScen.daysAfter : 1;
+    const configuredHour = typeof repScen.sendHour === 'number' ? repScen.sendHour : 9;
+
     const now = new Date();
 
     // Get current date (YYYY-MM-DD) and time (HH:MM) in America/Asuncion
@@ -570,11 +878,23 @@ exports.sendPostShiftReportReminders = onSchedule({
 
     const todayStr = dateFormatter.format(now);
     const timeParts = timeFormatter.format(now).split(':');
-    const nowMinutes = (parseInt(timeParts[0], 10) || 0) * 60 + (parseInt(timeParts[1], 10) || 0);
+    const currentHour = parseInt(timeParts[0], 10) || 0;
+    const nowMinutes = currentHour * 60 + (parseInt(timeParts[1], 10) || 0);
 
-    console.log(`[CEREBRO] Verificando informes pendientes post-turno para hoy ${todayStr} (Minuto actual: ${nowMinutes})`);
+    let targetShiftDateStr = todayStr;
+    if (timingMode === 'next_days') {
+        if (currentHour < configuredHour) {
+            return null;
+        }
+        const targetShiftDate = new Date(now.getTime());
+        targetShiftDate.setDate(targetShiftDate.getDate() - daysAfter);
+        targetShiftDateStr = dateFormatter.format(targetShiftDate);
+        console.log(`[CEREBRO] Verificando informes pendientes post-turno (Modo: ${daysAfter}d después a las ${configuredHour}:00) para turnos del ${targetShiftDateStr}`);
+    } else {
+        console.log(`[CEREBRO] Verificando informes pendientes post-turno para hoy ${todayStr} (Minuto actual: ${nowMinutes}, Espera requerida: ${requiredDelayMinutes}m)`);
+    }
 
-    const snapshot = await db.collection('shifts').where('date', '==', todayStr).get();
+    const snapshot = await db.collection('shifts').where('date', '==', targetShiftDateStr).get();
     if (snapshot.empty) {
         return null;
     }
@@ -587,12 +907,14 @@ exports.sendPostShiftReportReminders = onSchedule({
 
         if (shiftData.reportReminderSent === true) continue;
 
-        const endMinutes = parseShiftEndMinutes(shiftData.time);
-        if (endMinutes === null) continue;
+        if (timingMode === 'same_day') {
+            const endMinutes = parseShiftEndMinutes(shiftData.time);
+            if (endMinutes === null) continue;
 
-        // Check if at least 30 minutes have elapsed since the shift ended (and within the same day)
-        const minutesSinceEnd = nowMinutes - endMinutes;
-        if (minutesSinceEnd < 30) continue;
+            // Check if at least requiredDelayMinutes (default 30) have elapsed since the shift ended
+            const minutesSinceEnd = nowMinutes - endMinutes;
+            if (minutesSinceEnd < requiredDelayMinutes) continue;
+        }
 
         const participants = getRealParticipantIds(shiftData.participants);
         if (participants.length === 0) {
@@ -616,15 +938,19 @@ exports.sendPostShiftReportReminders = onSchedule({
         if (pendingUids.length > 0) {
             const locationName = shiftData.location || 'tu ubicación';
             const timeSlot = shiftData.time || '';
-            const title = '📝 ¡Recuerda tu Informe de Turno!';
-            const body = `Esperamos que hayas tenido un excelente turno en ${locationName} (${timeSlot}). Cuando puedas, por favor entra a la aplicación para completar tu breve informe de turno.`;
 
             console.log(`[CEREBRO] Enviando recordatorio de informe post-turno (${shiftId}) a: ${pendingUids.join(', ')}`);
             for (const uid of pendingUids) {
-                tasks.push(notifyUsers([uid], title, body, {
+                tasks.push(notifyUsers([uid], repScen.title, repScen.body, {
                     type: 'report_reminder',
                     shiftId: shiftId,
-                    dedupeKey: `report_reminder_${shiftId}_${uid}`
+                    channels: repScen.channels,
+                    dedupeKey: `report_reminder_${shiftId}_${uid}`,
+                    templateVars: {
+                        ubicacion: locationName,
+                        horario: timeSlot,
+                        fecha: formatSpanishDate(targetShiftDateStr)
+                    }
                 }));
             }
         }

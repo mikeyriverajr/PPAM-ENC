@@ -149,6 +149,9 @@ function switchAdminTab(tabId) {
   if (tabId === 'reports') {
       loadShiftReports();
   }
+  if (tabId === 'notifications') {
+      loadAdminNotificationCommandCenter();
+  }
 }
 
 // ==========================================
@@ -1982,59 +1985,82 @@ async function publishSchedule() {
     // 5. Create 1 consolidated In-App Notification per assigned publisher & trigger single Push/Email summary
     const assignedPubIds = Object.keys(publisherShiftCounts);
     if (assignedPubIds.length > 0) {
-        const periodLabel = (minDateStr && maxDateStr)
-            ? `${formatSpanishDate(minDateStr)} al ${formatSpanishDate(maxDateStr)}`
-            : 'el nuevo periodo';
-        const summaries = [];
-        let notifBatch = db.batch();
-        let notifOps = 0;
-        const notifBatchPromises = [];
+        await ensureAdminNotificationSettingsLoaded();
+        const schedScenario = getEffectiveAdminNotificationScenario('schedule_published');
+        if (schedScenario.enabled !== false) {
+            const periodLabel = (minDateStr && maxDateStr)
+                ? `${formatSpanishDate(minDateStr)} al ${formatSpanishDate(maxDateStr)}`
+                : 'el nuevo periodo';
+            const summaries = [];
+            let notifBatch = db.batch();
+            let notifOps = 0;
+            const notifBatchPromises = [];
+            const inAppEnabled = !schedScenario.channels || schedScenario.channels.inApp !== false;
+            const pushEnabled = !schedScenario.channels || schedScenario.channels.push !== false;
+            const emailEnabled = !schedScenario.channels || schedScenario.channels.email !== false;
 
-        assignedPubIds.forEach(pubId => {
-            const count = publisherShiftCounts[pubId];
-            const title = '¡Nuevo Programa Publicado! 📅';
-            const body = `Se ha publicado el programa (${periodLabel}). Tienes ${count} ${count === 1 ? 'turno asignado' : 'turnos asignados'}. Ingresa a la aplicación para revisarlos.`;
-            const notifRef = db.collection('notifications').doc();
-            notifBatch.set(notifRef, {
-                publisherId: pubId,
-                title: title,
-                body: body,
-                type: 'schedule_published',
-                shiftId: null,
-                read: false,
-                createdAt: bulkPublishStamp
-            });
-            notifOps++;
-            if (notifOps >= 450) {
-                notifBatchPromises.push(notifBatch.commit());
-                notifBatch = db.batch();
-                notifOps = 0;
-            }
-            summaries.push({
-                publisherId: pubId,
-                shiftCount: count,
-                inAppCreatedByClient: true
-            });
-        });
+            assignedPubIds.forEach(pubId => {
+                const count = publisherShiftCounts[pubId];
+                const pubObj = allPublishers.find(p => p.id === pubId);
+                const firstName = (pubObj && pubObj.firstName) || 'hermano(a)';
+                const turnosTexto = count === 1 ? 'turno asignado' : 'turnos asignados';
+                const vars = {
+                    nombre: firstName,
+                    periodo: periodLabel,
+                    cantidad: String(count),
+                    turnos_texto: turnosTexto
+                };
+                const title = formatNotificationTemplateString(schedScenario.title, vars);
+                const body = formatNotificationTemplateString(schedScenario.body, vars);
 
-        if (notifOps > 0) {
-            notifBatchPromises.push(notifBatch.commit());
-        }
-        await Promise.all(notifBatchPromises).catch(e => console.warn("Could not save consolidated in-app notifications:", e));
-
-        // Invoke Cloud Function for consolidated Push + Email in background
-        try {
-            if (typeof firebase.functions === 'function') {
-                const notifySchedulePublished = firebase.functions().httpsCallable('notifySchedulePublished');
-                notifySchedulePublished({ summaries, periodLabel }).catch(err => {
-                    console.warn("Consolidated push/email callable skipped or not yet deployed:", err);
+                if (inAppEnabled) {
+                    const notifRef = db.collection('notifications').doc();
+                    notifBatch.set(notifRef, {
+                        publisherId: pubId,
+                        title: title,
+                        body: body,
+                        type: 'schedule_published',
+                        shiftId: null,
+                        read: false,
+                        createdAt: bulkPublishStamp
+                    });
+                    notifOps++;
+                    if (notifOps >= 450) {
+                        notifBatchPromises.push(notifBatch.commit());
+                        notifBatch = db.batch();
+                        notifOps = 0;
+                    }
+                }
+                summaries.push({
+                    publisherId: pubId,
+                    shiftCount: count,
+                    inAppCreatedByClient: inAppEnabled
                 });
+            });
+
+            if (notifOps > 0) {
+                notifBatchPromises.push(notifBatch.commit());
             }
-        } catch (fnErr) {
-            console.warn("Consolidated push/email callable error:", fnErr);
+            if (notifBatchPromises.length > 0) {
+                await Promise.all(notifBatchPromises).catch(e => console.warn("Could not save consolidated in-app notifications:", e));
+            }
+
+            // Invoke Cloud Function for consolidated Push + Email in background
+            if (pushEnabled || emailEnabled) {
+                try {
+                    if (typeof firebase.functions === 'function') {
+                        const notifySchedulePublished = firebase.functions().httpsCallable('notifySchedulePublished');
+                        notifySchedulePublished({ summaries, periodLabel }).catch(err => {
+                            console.warn("Consolidated push/email callable skipped or not yet deployed:", err);
+                        });
+                    }
+                } catch (fnErr) {
+                    console.warn("Consolidated push/email callable error:", fnErr);
+                }
+            }
         }
     }
-    
+
     showToast(`¡Programa publicado con éxito! (${assignedPubIds.length} publicadores notificados sin spam)`); 
     document.getElementById('schedule-preview-container').style.display = 'none';
     // The real-time listener will automatically empty the draft array and hide the UI
@@ -3189,9 +3215,979 @@ async function deleteAdminShiftReport(shiftId, pubId) {
     }
 }
 
+// ==========================================
+// TAB 6: CENTRO DE CONTROL DE NOTIFICACIONES
+// ==========================================
+const NOTIFICATION_SCENARIO_ORDER = [
+    'schedule_published',
+    'shift_assigned',
+    'partner_joined',
+    'shift_removed',
+    'partner_left',
+    'shift_deleted',
+    'daily_reminder',
+    'report_reminder'
+];
+
+const DEFAULT_NOTIFICATION_SCENARIOS = {
+    schedule_published: {
+        key: 'schedule_published',
+        name: '1. Programa Publicado (Resumen Semanal / Mensual)',
+        whenLabel: 'Al publicar el borrador desde el Generador (1 solo aviso consolidado por publicador)',
+        icon: 'calendar_month',
+        enabled: true,
+        channels: { inApp: true, push: true, email: true },
+        title: '¡Nuevo Programa Publicado! 📅',
+        body: 'Se ha publicado el programa ({periodo}). Tienes {cantidad} {turnos_texto}. Ingresa a la aplicación para revisarlos.',
+        variables: ['{nombre}', '{periodo}', '{cantidad}', '{turnos_texto}']
+    },
+    shift_assigned: {
+        key: 'shift_assigned',
+        name: '2. Nuevo Turno Asignado',
+        whenLabel: 'Cuando un administrador agrega manualmente a un publicador a un turno en el calendario en vivo',
+        icon: 'event_available',
+        enabled: true,
+        channels: { inApp: true, push: true, email: true },
+        title: '¡Nuevo Turno Asignado! 📅',
+        body: 'Tienes un nuevo turno el {fecha} en {ubicacion} ({horario}).',
+        variables: ['{nombre}', '{fecha}', '{ubicacion}', '{horario}']
+    },
+    partner_joined: {
+        key: 'partner_joined',
+        name: '3. Nuevo Compañero de Turno',
+        whenLabel: 'Cuando otro publicador toma un espacio libre o es asignado al mismo turno en el que ya estabas',
+        icon: 'group_add',
+        enabled: true,
+        channels: { inApp: true, push: true, email: true },
+        title: 'Nuevo compañero de turno 👋',
+        body: '{companero} se ha unido a tu turno del {fecha} en {ubicacion}.',
+        variables: ['{nombre}', '{companero}', '{fecha}', '{ubicacion}', '{horario}']
+    },
+    shift_removed: {
+        key: 'shift_removed',
+        name: '4. Removido de un Turno',
+        whenLabel: 'Cuando un administrador quita a un publicador de un turno en el calendario en vivo',
+        icon: 'person_remove',
+        enabled: true,
+        channels: { inApp: true, push: true, email: true },
+        title: 'Turno Modificado ⚠️',
+        body: 'Ya no estás asignado al turno del {fecha} en {ubicacion}.',
+        variables: ['{nombre}', '{fecha}', '{ubicacion}', '{horario}']
+    },
+    partner_left: {
+        key: 'partner_left',
+        name: '5. Compañero Salió / Canceló su Turno',
+        whenLabel: 'Cuando el compañero asignado a tu turno cancela su participación o es removido',
+        icon: 'group_remove',
+        enabled: true,
+        channels: { inApp: true, push: true, email: true },
+        title: 'Cambio en tu turno ⚠️',
+        body: '{companero} ya no está en tu turno del {fecha} en {ubicacion}.',
+        variables: ['{nombre}', '{companero}', '{fecha}', '{ubicacion}', '{horario}']
+    },
+    shift_deleted: {
+        key: 'shift_deleted',
+        name: '6. Turno Eliminado del Calendario',
+        whenLabel: 'Cuando un administrador elimina por completo el turno del calendario en vivo',
+        icon: 'event_busy',
+        enabled: true,
+        channels: { inApp: true, push: true, email: true },
+        title: 'Turno Cancelado ❌',
+        body: 'Tu turno del {fecha} en {ubicacion} ha sido eliminado del programa.',
+        variables: ['{nombre}', '{fecha}', '{ubicacion}', '{horario}']
+    },
+    daily_reminder: {
+        key: 'daily_reminder',
+        name: '7. Recordatorio Previo al Turno',
+        whenLabel: 'Se envía automáticamente antes del turno según el día y la hora configurados',
+        icon: 'alarm',
+        enabled: true,
+        daysBefore: 1,
+        sendHour: 8,
+        channels: { inApp: true, push: true, email: true },
+        title: 'Recordatorio de Turno 📅',
+        body: 'Hola {nombre}, recuerda que tienes un turno mañana en {ubicacion} ({horario}).',
+        variables: ['{nombre}', '{cuando}', '{fecha}', '{ubicacion}', '{horario}']
+    },
+    report_reminder: {
+        key: 'report_reminder',
+        name: '8. Recordatorio de Informe de Turno (Post-Turno)',
+        whenLabel: 'Se envía después de finalizar el turno (el mismo día o en días posteriores) si el informe sigue pendiente',
+        icon: 'assignment_late',
+        enabled: true,
+        timingMode: 'same_day',
+        delayMinutes: 30,
+        daysAfter: 1,
+        sendHour: 9,
+        channels: { inApp: true, push: true, email: true },
+        title: '📝 ¡Recuerda tu Informe de Turno!',
+        body: 'Esperamos que hayas tenido un excelente turno en {ubicacion} ({horario}). Cuando puedas, por favor entra a la aplicación para completar tu breve informe de turno.',
+        variables: ['{nombre}', '{fecha}', '{ubicacion}', '{horario}']
+    }
+};
+
+let adminNotificationSettingsCache = null;
+let adminNotifSettingsLoaded = false;
+let lastFocusedScenarioField = {}; // { [scenarioKey]: 'title' | 'body' }
+
+// State for Module 1: Manual On-Demand Notification
+let manualNotifAudienceMode = 'active';
+let manualNotifSelectedPubIds = new Set();
+let manualNotifTodayParticipantIds = new Set();
+let manualNotifTodayLoadedDate = '';
+
+function getCuandoPhraseForDaysBefore(daysBefore, sampleDateStr = '15 de Noviembre') {
+    const parsed = parseInt(daysBefore, 10);
+    const days = !isNaN(parsed) ? parsed : 1;
+    if (days === 0) return 'hoy';
+    if (days === 1) return 'mañana';
+    return `en ${days} días (el ${sampleDateStr})`;
+}
+
+function cloneDefaultScenario(key) {
+    const def = DEFAULT_NOTIFICATION_SCENARIOS[key];
+    if (!def) return null;
+    return {
+        enabled: def.enabled,
+        channels: { ...def.channels },
+        title: def.title,
+        body: def.body,
+        ...(def.daysBefore !== undefined ? { daysBefore: def.daysBefore } : {}),
+        ...(def.sendHour !== undefined ? { sendHour: def.sendHour } : {}),
+        ...(def.timingMode !== undefined ? { timingMode: def.timingMode } : {}),
+        ...(def.delayMinutes !== undefined ? { delayMinutes: def.delayMinutes } : {}),
+        ...(def.daysAfter !== undefined ? { daysAfter: def.daysAfter } : {})
+    };
+}
+
+function mergeWithDefaultScenarios(savedScenarios) {
+    const merged = {};
+    NOTIFICATION_SCENARIO_ORDER.forEach(key => {
+        const def = cloneDefaultScenario(key);
+        const saved = (savedScenarios && savedScenarios[key]) || {};
+        merged[key] = {
+            enabled: typeof saved.enabled === 'boolean' ? saved.enabled : def.enabled,
+            channels: {
+                inApp: saved.channels && typeof saved.channels.inApp === 'boolean' ? saved.channels.inApp : def.channels.inApp,
+                push: saved.channels && typeof saved.channels.push === 'boolean' ? saved.channels.push : def.channels.push,
+                email: saved.channels && typeof saved.channels.email === 'boolean' ? saved.channels.email : def.channels.email
+            },
+            title: typeof saved.title === 'string' && saved.title.trim() ? saved.title : def.title,
+            body: typeof saved.body === 'string' && saved.body.trim() ? saved.body : def.body
+        };
+        if (def.daysBefore !== undefined) {
+            const parsedDays = parseInt(saved.daysBefore, 10);
+            merged[key].daysBefore = !isNaN(parsedDays) && parsedDays >= 0 && parsedDays <= 14 ? parsedDays : def.daysBefore;
+        }
+        if (def.sendHour !== undefined) {
+            const parsedHour = parseInt(saved.sendHour, 10);
+            merged[key].sendHour = !isNaN(parsedHour) && parsedHour >= 0 && parsedHour <= 23 ? parsedHour : def.sendHour;
+        }
+        if (def.timingMode !== undefined) {
+            merged[key].timingMode = saved.timingMode === 'next_days' ? 'next_days' : 'same_day';
+        }
+        if (def.delayMinutes !== undefined) {
+            const parsedDelay = parseInt(saved.delayMinutes, 10);
+            merged[key].delayMinutes = !isNaN(parsedDelay) && parsedDelay >= 5 && parsedDelay <= 720 ? parsedDelay : def.delayMinutes;
+        }
+        if (def.daysAfter !== undefined) {
+            const parsedAfter = parseInt(saved.daysAfter, 10);
+            merged[key].daysAfter = !isNaN(parsedAfter) && parsedAfter >= 1 && parsedAfter <= 7 ? parsedAfter : def.daysAfter;
+        }
+    });
+    return merged;
+}
+
+function formatNotificationTemplateString(template, vars = {}, options = {}) {
+    if (!template || typeof template !== 'string') return '';
+    const fechaVal = vars.fecha || '15 de Noviembre';
+    const cuandoVal = vars.cuando || (options.daysBefore !== undefined ? getCuandoPhraseForDaysBefore(options.daysBefore, fechaVal) : 'mañana');
+
+    let formatted = template
+        .replace(/\{nombre\}/gi, vars.nombre || 'Juan')
+        .replace(/\{cuando\}/gi, cuandoVal)
+        .replace(/\{ubicacion\}/gi, vars.ubicacion || 'Costanera')
+        .replace(/\{fecha\}/gi, fechaVal)
+        .replace(/\{horario\}/gi, vars.horario || '08:00 - 10:00')
+        .replace(/\{companero\}/gi, vars.companero || 'Pedro Gómez')
+        .replace(/\{periodo\}/gi, vars.periodo || '1 al 30 de Noviembre')
+        .replace(/\{cantidad\}/gi, vars.cantidad !== undefined ? String(vars.cantidad) : '3')
+        .replace(/\{turnos_texto\}/gi, vars.turnos_texto || 'turnos asignados');
+
+    // Smart adaptation of "mañana" when daysBefore is not 1 on daily_reminder
+    if (options.adaptManana && options.daysBefore !== undefined && parseInt(options.daysBefore, 10) !== 1) {
+        formatted = formatted.replace(/\bmañana\b/gi, match => {
+            const isCapitalized = match[0] === match[0].toUpperCase();
+            if (!isCapitalized) return cuandoVal;
+            return cuandoVal.charAt(0).toUpperCase() + cuandoVal.slice(1);
+        });
+    }
+
+    return formatted;
+}
+
+async function ensureAdminNotificationSettingsLoaded(forceReload = false) {
+    if (adminNotifSettingsLoaded && adminNotificationSettingsCache && !forceReload) {
+        return adminNotificationSettingsCache;
+    }
+    try {
+        const docSnap = await db.collection('settings').doc('notifications').get();
+        const savedData = docSnap.exists ? (docSnap.data() || {}) : {};
+        adminNotificationSettingsCache = mergeWithDefaultScenarios(savedData.scenarios || {});
+        adminNotifSettingsLoaded = true;
+    } catch (err) {
+        console.warn("Using default notification scenarios (could not read settings/notifications):", err);
+        adminNotificationSettingsCache = mergeWithDefaultScenarios({});
+        adminNotifSettingsLoaded = true;
+    }
+    return adminNotificationSettingsCache;
+}
+
+function getEffectiveAdminNotificationScenario(key) {
+    if (!adminNotificationSettingsCache) {
+        adminNotificationSettingsCache = mergeWithDefaultScenarios({});
+    }
+    return adminNotificationSettingsCache[key] || cloneDefaultScenario(key);
+}
+
+async function loadTodayShiftParticipantIds() {
+    const todayStr = formatDate(new Date());
+    if (manualNotifTodayLoadedDate === todayStr && manualNotifTodayParticipantIds.size > 0) {
+        return manualNotifTodayParticipantIds;
+    }
+    manualNotifTodayParticipantIds = new Set();
+    try {
+        const snap = await db.collection('shifts').where('date', '==', todayStr).get();
+        snap.forEach(doc => {
+            const data = doc.data() || {};
+            (data.participants || []).forEach(uid => {
+                if (uid && uid !== 'Disponible') {
+                    manualNotifTodayParticipantIds.add(uid);
+                }
+            });
+        });
+        manualNotifTodayLoadedDate = todayStr;
+    } catch (e) {
+        console.warn("Could not load today's shifts for audience filter:", e);
+    }
+    return manualNotifTodayParticipantIds;
+}
+
+async function loadAdminNotificationCommandCenter() {
+    if (!allPublishers || allPublishers.length === 0) {
+        await loadPublishers();
+    }
+    await ensureAdminNotificationSettingsLoaded(true);
+    await loadTodayShiftParticipantIds();
+
+    await setManualNotifAudience(manualNotifAudienceMode || 'active');
+    updateManualNotifPreview();
+    renderAdminNotificationScenarios();
+}
+
+async function setManualNotifAudience(mode) {
+    manualNotifAudienceMode = mode;
+
+    // Update active state on filter buttons
+    const btnsContainer = document.getElementById('manual-notif-audience-btns');
+    if (btnsContainer) {
+        btnsContainer.querySelectorAll('button[data-audience]').forEach(btn => {
+            const isSelected = btn.getAttribute('data-audience') === mode;
+            btn.style.background = isSelected ? '#5d7aa9' : '#fff';
+            btn.style.color = isSelected ? '#fff' : '#444';
+            btn.style.borderColor = isSelected ? '#5d7aa9' : '#d0d7de';
+        });
+    }
+
+    if (mode === 'today_shifts') {
+        await loadTodayShiftParticipantIds();
+    }
+
+    if (mode !== 'custom') {
+        manualNotifSelectedPubIds.clear();
+        allPublishers.forEach(pub => {
+            const isInactive = isPublisherInactive(pub);
+            const isTrainee = pub.status === 'Entrenamiento';
+            if (mode === 'all') {
+                manualNotifSelectedPubIds.add(pub.id);
+            } else if (mode === 'active' && !isInactive && !isTrainee) {
+                manualNotifSelectedPubIds.add(pub.id);
+            } else if (mode === 'trainee' && isTrainee && !isInactive) {
+                manualNotifSelectedPubIds.add(pub.id);
+            } else if (mode === 'inactive' && isInactive) {
+                manualNotifSelectedPubIds.add(pub.id);
+            } else if (mode === 'today_shifts' && manualNotifTodayParticipantIds.has(pub.id)) {
+                manualNotifSelectedPubIds.add(pub.id);
+            }
+        });
+    } else {
+        // Open individual selection drawer automatically when clicking "Selección Individual"
+        const drawer = document.getElementById('manual-notif-recipient-drawer');
+        const btnToggle = document.getElementById('btn-toggle-recipient-drawer');
+        if (drawer && drawer.style.display === 'none') {
+            drawer.style.display = 'block';
+            if (btnToggle) btnToggle.innerText = 'Ocultar lista individual ▴';
+        }
+    }
+
+    updateManualNotifSelectedCounter();
+    renderManualNotifRecipientsList();
+}
+
+function toggleManualNotifRecipientDrawer() {
+    const drawer = document.getElementById('manual-notif-recipient-drawer');
+    const btnToggle = document.getElementById('btn-toggle-recipient-drawer');
+    if (!drawer) return;
+    const isHidden = drawer.style.display === 'none';
+    drawer.style.display = isHidden ? 'block' : 'none';
+    if (btnToggle) {
+        btnToggle.innerText = isHidden ? 'Ocultar lista individual ▴' : 'Ver / Editar lista individual ▾';
+    }
+    if (isHidden) {
+        renderManualNotifRecipientsList();
+    }
+}
+
+function updateManualNotifSelectedCounter() {
+    const el = document.getElementById('manual-notif-selected-count');
+    if (el) {
+        el.innerText = String(manualNotifSelectedPubIds.size);
+    }
+}
+
+function renderManualNotifRecipientsList() {
+    const container = document.getElementById('manual-notif-recipients-list');
+    if (!container) return;
+    const searchInput = document.getElementById('manual-notif-pub-search');
+    const query = (searchInput ? searchInput.value : '').trim().toLowerCase();
+
+    const sortedPubs = [...allPublishers].sort((a, b) =>
+        `${a.firstName || ''} ${a.lastName || ''}`.localeCompare(`${b.firstName || ''} ${b.lastName || ''}`)
+    );
+
+    const filtered = sortedPubs.filter(pub => {
+        if (!query) return true;
+        const fullName = `${pub.firstName || ''} ${pub.lastName || ''}`.toLowerCase();
+        return fullName.includes(query);
+    });
+
+    if (filtered.length === 0) {
+        container.innerHTML = '<p style="color:#666; font-size:0.86em; margin:4px 0;">No se encontraron publicadores con ese nombre.</p>';
+        return;
+    }
+
+    container.innerHTML = filtered.map(pub => {
+        const checked = manualNotifSelectedPubIds.has(pub.id) ? 'checked' : '';
+        const fullName = `${pub.firstName || ''} ${pub.lastName || ''}`.trim();
+        const hasPush = (Array.isArray(pub.fcmTokens) && pub.fcmTokens.length > 0) || Boolean(pub.fcmToken);
+        const hasEmail = Boolean(pub.notificationEmail);
+        const isInactive = isPublisherInactive(pub);
+        const statusDot = isInactive ? '⏸️' : (pub.status === 'Entrenamiento' ? '⚠️' : '✅');
+        const channelMeta = `${hasPush ? '📱' : ''}${hasEmail ? '✉️' : ''}`;
+
+        return `
+            <label style="display:flex; align-items:center; justify-content:space-between; gap:6px; background:#fff; border:1px solid #e2e8f0; padding:7px 10px; border-radius:6px; cursor:pointer; font-size:0.84em; color:#333; margin:0;">
+                <span style="display:flex; align-items:center; gap:7px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                    <input type="checkbox" ${checked} onchange="toggleSingleManualNotifRecipient('${pub.id}', this.checked)" style="width:15px; height:15px; accent-color:#5d7aa9; margin:0; flex-shrink:0;">
+                    <span title="${fullName}">${statusDot} ${fullName}</span>
+                </span>
+                <span style="font-size:0.85em; color:#718096; flex-shrink:0;" title="Canales registrados: ${hasPush ? 'Push activo ' : ''}${hasEmail ? 'Email registrado' : ''}">${channelMeta}</span>
+            </label>
+        `;
+    }).join('');
+}
+
+function toggleSingleManualNotifRecipient(pubId, isChecked) {
+    if (isChecked) {
+        manualNotifSelectedPubIds.add(pubId);
+    } else {
+        manualNotifSelectedPubIds.delete(pubId);
+    }
+    manualNotifAudienceMode = 'custom';
+    const btnsContainer = document.getElementById('manual-notif-audience-btns');
+    if (btnsContainer) {
+        btnsContainer.querySelectorAll('button[data-audience]').forEach(btn => {
+            const isSelected = btn.getAttribute('data-audience') === 'custom';
+            btn.style.background = isSelected ? '#5d7aa9' : '#fff';
+            btn.style.color = isSelected ? '#fff' : '#444';
+            btn.style.borderColor = isSelected ? '#5d7aa9' : '#d0d7de';
+        });
+    }
+    updateManualNotifSelectedCounter();
+}
+
+function selectAllVisibleManualNotifRecipients(shouldSelect) {
+    const searchInput = document.getElementById('manual-notif-pub-search');
+    const query = (searchInput ? searchInput.value : '').trim().toLowerCase();
+
+    allPublishers.forEach(pub => {
+        const fullName = `${pub.firstName || ''} ${pub.lastName || ''}`.toLowerCase();
+        if (!query || fullName.includes(query)) {
+            if (shouldSelect) manualNotifSelectedPubIds.add(pub.id);
+            else manualNotifSelectedPubIds.delete(pub.id);
+        }
+    });
+
+    updateManualNotifSelectedCounter();
+    renderManualNotifRecipientsList();
+}
+
+function insertVariableIntoManualNotif(varToken) {
+    const textarea = document.getElementById('manual-notif-body');
+    if (!textarea) return;
+    const start = textarea.selectionStart || 0;
+    const end = textarea.selectionEnd || 0;
+    const current = textarea.value || '';
+    textarea.value = current.slice(0, start) + varToken + current.slice(end);
+    textarea.focus();
+    const newPos = start + varToken.length;
+    textarea.setSelectionRange(newPos, newPos);
+    updateManualNotifPreview();
+}
+
+function updateManualNotifPreview() {
+    const titleInput = document.getElementById('manual-notif-title');
+    const bodyInput = document.getElementById('manual-notif-body');
+    const prevTitle = document.getElementById('manual-notif-preview-title');
+    const prevBody = document.getElementById('manual-notif-preview-body');
+
+    const rawTitle = (titleInput && titleInput.value.trim()) || 'Aviso Importante sobre Turnos 📢';
+    const rawBody = (bodyInput && bodyInput.value.trim()) || 'Hola {nombre}, escribe aquí el aviso que deseas enviar...';
+
+    if (prevTitle) prevTitle.innerText = formatNotificationTemplateString(rawTitle, { nombre: 'Juan' });
+    if (prevBody) prevBody.innerText = formatNotificationTemplateString(rawBody, { nombre: 'Juan' });
+}
+
+async function sendManualAdminNotification() {
+    const recipientIds = Array.from(manualNotifSelectedPubIds);
+    if (recipientIds.length === 0) {
+        showToast("Selecciona al menos un destinatario para enviar el aviso.", "error");
+        return;
+    }
+
+    const useInApp = Boolean(document.getElementById('manual-chan-inapp')?.checked);
+    const usePush = Boolean(document.getElementById('manual-chan-push')?.checked);
+    const useEmail = Boolean(document.getElementById('manual-chan-email')?.checked);
+
+    if (!useInApp && !usePush && !useEmail) {
+        showToast("Marca al menos un canal de envío (Campanita, Push o Correo).", "error");
+        return;
+    }
+
+    const rawTitle = (document.getElementById('manual-notif-title')?.value || '').trim();
+    const rawBody = (document.getElementById('manual-notif-body')?.value || '').trim();
+
+    if (!rawTitle || !rawBody) {
+        showToast("Escribe un título y un mensaje para la notificación.", "error");
+        return;
+    }
+
+    const channelLabels = [];
+    if (useInApp) channelLabels.push('Campanita');
+    if (usePush) channelLabels.push('Push');
+    if (useEmail) channelLabels.push('Correo');
+
+    const confirmed = await showConfirm(
+        `¿Enviar este aviso a ${recipientIds.length} ${recipientIds.length === 1 ? 'publicador' : 'publicadores'} por ${channelLabels.join(' + ')}?`,
+        "Enviar Ahora",
+        "#28a745"
+    );
+    if (!confirmed) return;
+
+    const btn = document.getElementById('btn-send-manual-notif');
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = `<span class="material-symbols-outlined">hourglass_top</span> Enviando aviso...`;
+    }
+
+    try {
+        const nowIso = new Date().toISOString();
+
+        // 1. If In-App channel is selected, save directly to Firestore in batches so it appears immediately
+        if (useInApp) {
+            let batch = db.batch();
+            let ops = 0;
+            const commits = [];
+
+            recipientIds.forEach(pubId => {
+                const pub = allPublishers.find(p => p.id === pubId);
+                const firstName = (pub && pub.firstName) || 'hermano(a)';
+                const title = formatNotificationTemplateString(rawTitle, { nombre: firstName });
+                const body = formatNotificationTemplateString(rawBody, { nombre: firstName });
+                const docRef = db.collection('notifications').doc();
+                batch.set(docRef, {
+                    publisherId: pubId,
+                    title: title,
+                    body: body,
+                    type: 'admin_broadcast',
+                    shiftId: null,
+                    read: false,
+                    createdAt: nowIso
+                });
+                ops++;
+                if (ops >= 450) {
+                    commits.push(batch.commit());
+                    batch = db.batch();
+                    ops = 0;
+                }
+            });
+
+            if (ops > 0) {
+                commits.push(batch.commit());
+            }
+            await Promise.all(commits);
+        }
+
+        // 2. If Push or Email is selected, call Cloud Function sendCustomNotification
+        if (usePush || useEmail) {
+            if (typeof firebase.functions === 'function') {
+                const sendCustomNotification = firebase.functions().httpsCallable('sendCustomNotification');
+                await sendCustomNotification({
+                    recipientIds: recipientIds,
+                    title: rawTitle,
+                    body: rawBody,
+                    channels: {
+                        inApp: false, // Already created above if useInApp === true
+                        push: usePush,
+                        email: useEmail
+                    },
+                    inAppCreatedByClient: useInApp
+                });
+            }
+        }
+
+        showToast(`¡Notificación enviada con éxito a ${recipientIds.length} ${recipientIds.length === 1 ? 'publicador' : 'publicadores'}!`);
+        document.getElementById('manual-notif-title').value = '';
+        document.getElementById('manual-notif-body').value = '';
+        updateManualNotifPreview();
+    } catch (err) {
+        console.error("Error sending manual notification:", err);
+        if (useInApp) {
+            showToast("Aviso entregado en la Campanita. Para Push/Correo verifica que las funciones estén desplegadas.", "info");
+        } else {
+            showToast("Error al enviar notificación: " + (err.message || err), "error");
+        }
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = `<span class="material-symbols-outlined" style="font-size: 19px;">send</span> Enviar Notificación Ahora`;
+        }
+    }
+}
+
+function renderAdminNotificationScenarios() {
+    const container = document.getElementById('admin-notif-scenarios-container');
+    if (!container) return;
+
+    const currentSettings = adminNotificationSettingsCache || mergeWithDefaultScenarios({});
+
+    container.innerHTML = NOTIFICATION_SCENARIO_ORDER.map(key => {
+        const meta = DEFAULT_NOTIFICATION_SCENARIOS[key];
+        const cfg = currentSettings[key] || cloneDefaultScenario(key);
+        const isEnabled = cfg.enabled !== false;
+
+        const statusBadge = isEnabled
+            ? `<span style="background:#e6f4ea; color:#155724; border:1px solid #c3e6cb; padding:4px 10px; border-radius:6px; font-size:0.8em; font-weight:700;">Activo</span>`
+            : `<span style="background:#f0f0f0; color:#666; border:1px solid #d0d7de; padding:4px 10px; border-radius:6px; font-size:0.8em; font-weight:700;">Pausado</span>`;
+
+        // Two-factor Timing Controls for daily_reminder (#7) and report_reminder (#8)
+        let timingControlHtml = '';
+        if (key === 'daily_reminder') {
+            const currentDaysBefore = typeof cfg.daysBefore === 'number' ? cfg.daysBefore : 1;
+            const currentHour = typeof cfg.sendHour === 'number' ? cfg.sendHour : 8;
+
+            const daysBeforeOptions = [
+                { val: 0, label: 'El mismo día del turno (Hoy)' },
+                { val: 1, label: '1 día antes — Mañana (Original)' },
+                { val: 2, label: '2 días antes del turno' },
+                { val: 3, label: '3 días antes del turno' },
+                { val: 5, label: '5 días antes del turno' },
+                { val: 7, label: '7 días antes (1 semana antes)' }
+            ].map(opt => `<option value="${opt.val}" ${opt.val === currentDaysBefore ? 'selected' : ''}>${opt.label}</option>`).join('');
+
+            let hourOptions = '';
+            for (let h = 6; h <= 21; h++) {
+                const label = `${String(h).padStart(2, '0')}:00 hs`;
+                hourOptions += `<option value="${h}" ${h === currentHour ? 'selected' : ''}>${label}${h === 8 ? ' (Original)' : ''}</option>`;
+            }
+            timingControlHtml = `
+                <div style="background:#f4f7fb; border:1px solid #dce4ee; border-radius:8px; padding:12px 14px; margin-bottom:12px;">
+                    <div style="font-size:0.85em; color:#2c5282; font-weight:700; margin-bottom:8px; display:flex; align-items:center; gap:6px;">
+                        <span class="material-symbols-outlined" style="font-size:18px; color:#5d7aa9;">calendar_clock</span>
+                        Programación del Recordatorio (Día + Hora):
+                    </div>
+                    <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:10px; align-items:center;">
+                        <div>
+                            <label for="scen-days-before-${key}" style="font-size:0.78em; color:#4a5568; font-weight:600; display:block; margin-bottom:4px;">1. ¿Cuántos días antes del turno?</label>
+                            <select id="scen-days-before-${key}" onchange="updateScenarioLivePreview('${key}'); markAdminNotifDirty();" style="width:100%; padding:8px 10px; border:1px solid #cbd5e0; border-radius:6px; font-size:0.88em; font-weight:600; background:#fff;">
+                                ${daysBeforeOptions}
+                            </select>
+                        </div>
+                        <div>
+                            <label for="scen-hour-${key}" style="font-size:0.78em; color:#4a5568; font-weight:600; display:block; margin-bottom:4px;">2. ¿A qué hora enviarlo?</label>
+                            <select id="scen-hour-${key}" onchange="markAdminNotifDirty()" style="width:100%; padding:8px 10px; border:1px solid #cbd5e0; border-radius:6px; font-size:0.88em; font-weight:600; background:#fff; font-variant-numeric:tabular-nums;">
+                                ${hourOptions}
+                            </select>
+                        </div>
+                    </div>
+                    <div style="margin-top:8px; font-size:0.78em; color:#4a5568;">
+                        💡 La palabra <strong>mañana</strong> o la variable <strong>{cuando}</strong> se adapta sola según los días elegidos (<em>hoy</em>, <em>mañana</em> o <em>en X días</em>).
+                    </div>
+                </div>
+            `;
+        } else if (key === 'report_reminder') {
+            const currentMode = cfg.timingMode === 'next_days' ? 'next_days' : 'same_day';
+            const currentDelay = typeof cfg.delayMinutes === 'number' ? cfg.delayMinutes : 30;
+            const currentDaysAfter = typeof cfg.daysAfter === 'number' ? cfg.daysAfter : 1;
+            const currentHour = typeof cfg.sendHour === 'number' ? cfg.sendHour : 9;
+
+            const delayOptions = [
+                { val: 15, label: '15 minutos después' },
+                { val: 30, label: '30 minutos después (Original)' },
+                { val: 45, label: '45 minutos después' },
+                { val: 60, label: '1 hora después (60 min)' },
+                { val: 90, label: '1 hora y media después (90 min)' },
+                { val: 120, label: '2 horas después (120 min)' },
+                { val: 180, label: '3 horas después (180 min)' }
+            ].map(opt => `<option value="${opt.val}" ${opt.val === currentDelay ? 'selected' : ''}>${opt.label}</option>`).join('');
+
+            const daysAfterOptions = [
+                { val: 1, label: 'Al día siguiente (1 día después)' },
+                { val: 2, label: '2 días después del turno' },
+                { val: 3, label: '3 días después del turno' }
+            ].map(opt => `<option value="${opt.val}" ${opt.val === currentDaysAfter ? 'selected' : ''}>${opt.label}</option>`).join('');
+
+            let hourOptions = '';
+            for (let h = 6; h <= 21; h++) {
+                const label = `${String(h).padStart(2, '0')}:00 hs`;
+                hourOptions += `<option value="${h}" ${h === currentHour ? 'selected' : ''}>${label}${h === 9 ? ' (Recomendado)' : ''}</option>`;
+            }
+
+            timingControlHtml = `
+                <div style="background:#f4f7fb; border:1px solid #dce4ee; border-radius:8px; padding:12px 14px; margin-bottom:12px;">
+                    <div style="font-size:0.85em; color:#2c5282; font-weight:700; margin-bottom:8px; display:flex; align-items:center; gap:6px;">
+                        <span class="material-symbols-outlined" style="font-size:18px; color:#5d7aa9;">timer</span>
+                        Programación del Recordatorio Post-Turno:
+                    </div>
+                    <div style="margin-bottom:10px;">
+                        <label for="scen-timing-mode-${key}" style="font-size:0.78em; color:#4a5568; font-weight:600; display:block; margin-bottom:4px;">Modalidad de envío:</label>
+                        <select id="scen-timing-mode-${key}" onchange="handleReportReminderModeChange()" style="width:100%; padding:8px 10px; border:1px solid #cbd5e0; border-radius:6px; font-size:0.88em; font-weight:600; background:#fff;">
+                            <option value="same_day" ${currentMode === 'same_day' ? 'selected' : ''}>El mismo día, minutos/horas después de terminar el turno (Original)</option>
+                            <option value="next_days" ${currentMode === 'next_days' ? 'selected' : ''}>En días posteriores a una hora fija (ej: al día siguiente a las 09:00 hs)</option>
+                        </select>
+                    </div>
+
+                    <div id="scen-rep-sameday-box" style="display:${currentMode === 'same_day' ? 'block' : 'none'};">
+                        <label for="scen-delay-${key}" style="font-size:0.78em; color:#4a5568; font-weight:600; display:block; margin-bottom:4px;">Tiempo de espera tras finalizar el turno:</label>
+                        <select id="scen-delay-${key}" onchange="markAdminNotifDirty()" style="width:100%; padding:8px 10px; border:1px solid #cbd5e0; border-radius:6px; font-size:0.88em; font-weight:600; background:#fff; font-variant-numeric:tabular-nums;">
+                            ${delayOptions}
+                        </select>
+                    </div>
+
+                    <div id="scen-rep-nextdays-box" style="display:${currentMode === 'next_days' ? 'grid' : 'none'}; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap:10px;">
+                        <div>
+                            <label for="scen-days-after-${key}" style="font-size:0.78em; color:#4a5568; font-weight:600; display:block; margin-bottom:4px;">1. ¿Cuántos días después del turno?</label>
+                            <select id="scen-days-after-${key}" onchange="markAdminNotifDirty()" style="width:100%; padding:8px 10px; border:1px solid #cbd5e0; border-radius:6px; font-size:0.88em; font-weight:600; background:#fff;">
+                                ${daysAfterOptions}
+                            </select>
+                        </div>
+                        <div>
+                            <label for="scen-rep-hour-${key}" style="font-size:0.78em; color:#4a5568; font-weight:600; display:block; margin-bottom:4px;">2. ¿A qué hora enviarlo?</label>
+                            <select id="scen-rep-hour-${key}" onchange="markAdminNotifDirty()" style="width:100%; padding:8px 10px; border:1px solid #cbd5e0; border-radius:6px; font-size:0.88em; font-weight:600; background:#fff; font-variant-numeric:tabular-nums;">
+                                ${hourOptions}
+                            </select>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        const varButtonsHtml = (meta.variables || []).map(v => `
+            <button type="button" onclick="insertVariableIntoScenario('${key}', '${v}')" style="background:#eef4ff; color:#2c5282; border:1px solid #cdddf7; padding:3px 8px; border-radius:5px; font-size:0.76em; font-weight:600; cursor:pointer;">
+                + ${v}
+            </button>
+        `).join('');
+
+        const formatOpts = key === 'daily_reminder'
+            ? { adaptManana: true, daysBefore: typeof cfg.daysBefore === 'number' ? cfg.daysBefore : 1 }
+            : {};
+        const previewTitle = formatNotificationTemplateString(cfg.title, {}, formatOpts);
+        const previewBody = formatNotificationTemplateString(cfg.body, {}, formatOpts);
+
+        return `
+            <div id="scen-card-${key}" style="background:${isEnabled ? '#fff' : '#fafafa'}; border:1px solid ${isEnabled ? '#dce4ee' : '#e2e8f0'}; border-radius:10px; padding:18px; transition:opacity 0.2s;">
+                <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap; border-bottom:1px solid #f0f0f0; padding-bottom:12px; margin-bottom:14px;">
+                    <div style="flex:1; min-width:240px;">
+                        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                            <span class="material-symbols-outlined" style="color:#5d7aa9; font-size:22px;">${meta.icon}</span>
+                            <h4 style="margin:0; color:#2c5282; font-size:1.05em;">${meta.name}</h4>
+                            ${statusBadge}
+                        </div>
+                        <p style="margin:5px 0 0 0; color:#555; font-size:0.86em;">
+                            <strong>Cuándo se recibe:</strong> ${meta.whenLabel}
+                        </p>
+                    </div>
+                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                        <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer; font-weight:600; font-size:0.86em; color:#333; background:#f8fafd; border:1px solid #cbd5e0; padding:6px 11px; border-radius:6px; margin:0;">
+                            <input type="checkbox" id="scen-enabled-${key}" ${isEnabled ? 'checked' : ''} onchange="handleScenarioEnabledToggle('${key}', this.checked)" style="width:16px; height:16px; accent-color:#28a745; margin:0;">
+                            <span>Habilitado</span>
+                        </label>
+                        <button type="button" onclick="resetSingleNotificationScenario('${key}')" style="background:#fff; color:#666; border:1px solid #ccc; padding:6px 10px; border-radius:6px; font-size:0.8em; font-weight:600; cursor:pointer;" title="Restaurar este escenario a su texto y horario original">
+                            Restaurar original
+                        </button>
+                    </div>
+                </div>
+
+                ${timingControlHtml}
+
+                <!-- Channels per scenario -->
+                <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:14px;">
+                    <span style="font-size:0.84em; font-weight:600; color:#444;">Canales activos:</span>
+                    <label style="display:inline-flex; align-items:center; gap:5px; font-size:0.84em; color:#333; background:#f8fafd; border:1px solid #e2e8f0; padding:5px 10px; border-radius:6px; cursor:pointer; margin:0;">
+                        <input type="checkbox" id="scen-chan-inapp-${key}" ${cfg.channels.inApp !== false ? 'checked' : ''} onchange="markAdminNotifDirty()" style="accent-color:#5d7aa9; margin:0;">
+                        <span>🔔 Campanita</span>
+                    </label>
+                    <label style="display:inline-flex; align-items:center; gap:5px; font-size:0.84em; color:#333; background:#f8fafd; border:1px solid #e2e8f0; padding:5px 10px; border-radius:6px; cursor:pointer; margin:0;">
+                        <input type="checkbox" id="scen-chan-push-${key}" ${cfg.channels.push !== false ? 'checked' : ''} onchange="markAdminNotifDirty()" style="accent-color:#28a745; margin:0;">
+                        <span>📱 Push Celular</span>
+                    </label>
+                    <label style="display:inline-flex; align-items:center; gap:5px; font-size:0.84em; color:#333; background:#f8fafd; border:1px solid #e2e8f0; padding:5px 10px; border-radius:6px; cursor:pointer; margin:0;">
+                        <input type="checkbox" id="scen-chan-email-${key}" ${cfg.channels.email !== false ? 'checked' : ''} onchange="markAdminNotifDirty()" style="accent-color:#d97706; margin:0;">
+                        <span>✉️ Correo</span>
+                    </label>
+                </div>
+
+                <!-- Editable Title, Body & Live Preview -->
+                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap:14px; align-items:start;">
+                    <div>
+                        <div class="form-group" style="margin-bottom:10px;">
+                            <label for="scen-title-${key}" style="font-size:0.83em; margin-bottom:4px;">Título de la Notificación</label>
+                            <input type="text" id="scen-title-${key}" value="${cfg.title.replace(/"/g, '&quot;')}" onfocus="lastFocusedScenarioField['${key}']='title'" oninput="updateScenarioLivePreview('${key}'); markAdminNotifDirty();" style="padding:9px 11px; font-size:0.92em;">
+                        </div>
+                        <div class="form-group" style="margin-bottom:6px;">
+                            <label for="scen-body-${key}" style="font-size:0.83em; margin-bottom:4px;">Texto del Mensaje</label>
+                            <textarea id="scen-body-${key}" rows="2" onfocus="lastFocusedScenarioField['${key}']='body'" oninput="updateScenarioLivePreview('${key}'); markAdminNotifDirty();" style="width:100%; padding:9px 11px; border:1px solid #ddd; border-radius:6px; box-sizing:border-box; font-size:0.92em; font-family:inherit; resize:vertical;">${cfg.body.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</textarea>
+                        </div>
+                        <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+                            <span style="font-size:0.75em; color:#666;">Variables disponibles:</span>
+                            ${varButtonsHtml}
+                        </div>
+                    </div>
+
+                    <div style="background:#f8fafd; border:1px solid #e2e8f0; border-radius:8px; padding:12px;">
+                        <div style="font-size:0.74em; font-weight:700; color:#5d7aa9; text-transform:uppercase; letter-spacing:0.4px; margin-bottom:6px;">
+                            Vista Previa con Datos de Ejemplo
+                        </div>
+                        <div id="scen-preview-title-${key}" style="font-weight:700; color:#2d3748; font-size:0.9em;">${previewTitle}</div>
+                        <div id="scen-preview-body-${key}" style="color:#4a5568; font-size:0.84em; margin-top:4px; line-height:1.4;">${previewBody}</div>
+                    </div>
+                </div>
+            </div>
+        `;
+    }).join('');
+}
+
+function handleReportReminderModeChange() {
+    const modeSelect = document.getElementById('scen-timing-mode-report_reminder');
+    const sameDayBox = document.getElementById('scen-rep-sameday-box');
+    const nextDaysBox = document.getElementById('scen-rep-nextdays-box');
+    if (!modeSelect) return;
+    const isNextDays = modeSelect.value === 'next_days';
+    if (sameDayBox) sameDayBox.style.display = isNextDays ? 'none' : 'block';
+    if (nextDaysBox) nextDaysBox.style.display = isNextDays ? 'grid' : 'none';
+    markAdminNotifDirty();
+}
+
+function collectCurrentScenarioFormState() {
+    const collected = {};
+    NOTIFICATION_SCENARIO_ORDER.forEach(key => {
+        const def = cloneDefaultScenario(key);
+        const enabledEl = document.getElementById(`scen-enabled-${key}`);
+        const inAppEl = document.getElementById(`scen-chan-inapp-${key}`);
+        const pushEl = document.getElementById(`scen-chan-push-${key}`);
+        const emailEl = document.getElementById(`scen-chan-email-${key}`);
+        const titleEl = document.getElementById(`scen-title-${key}`);
+        const bodyEl = document.getElementById(`scen-body-${key}`);
+
+        collected[key] = {
+            enabled: enabledEl ? Boolean(enabledEl.checked) : def.enabled,
+            channels: {
+                inApp: inAppEl ? Boolean(inAppEl.checked) : def.channels.inApp,
+                push: pushEl ? Boolean(pushEl.checked) : def.channels.push,
+                email: emailEl ? Boolean(emailEl.checked) : def.channels.email
+            },
+            title: (titleEl && titleEl.value.trim()) ? titleEl.value.trim() : def.title,
+            body: (bodyEl && bodyEl.value.trim()) ? bodyEl.value.trim() : def.body
+        };
+
+        if (key === 'daily_reminder') {
+            const daysBeforeEl = document.getElementById(`scen-days-before-${key}`);
+            const parsedDays = daysBeforeEl ? parseInt(daysBeforeEl.value, 10) : def.daysBefore;
+            collected[key].daysBefore = !isNaN(parsedDays) ? parsedDays : def.daysBefore;
+
+            const hourEl = document.getElementById(`scen-hour-${key}`);
+            const parsedHour = hourEl ? parseInt(hourEl.value, 10) : def.sendHour;
+            collected[key].sendHour = !isNaN(parsedHour) ? parsedHour : def.sendHour;
+        }
+        if (key === 'report_reminder') {
+            const modeEl = document.getElementById(`scen-timing-mode-${key}`);
+            collected[key].timingMode = modeEl && modeEl.value === 'next_days' ? 'next_days' : 'same_day';
+
+            const delayEl = document.getElementById(`scen-delay-${key}`);
+            const parsedDelay = delayEl ? parseInt(delayEl.value, 10) : def.delayMinutes;
+            collected[key].delayMinutes = !isNaN(parsedDelay) ? parsedDelay : def.delayMinutes;
+
+            const daysAfterEl = document.getElementById(`scen-days-after-${key}`);
+            const parsedAfter = daysAfterEl ? parseInt(daysAfterEl.value, 10) : def.daysAfter;
+            collected[key].daysAfter = !isNaN(parsedAfter) ? parsedAfter : def.daysAfter;
+
+            const repHourEl = document.getElementById(`scen-rep-hour-${key}`);
+            const parsedRepHour = repHourEl ? parseInt(repHourEl.value, 10) : def.sendHour;
+            collected[key].sendHour = !isNaN(parsedRepHour) ? parsedRepHour : def.sendHour;
+        }
+    });
+    return collected;
+}
+
+function handleScenarioEnabledToggle(key, isChecked) {
+    adminNotificationSettingsCache = collectCurrentScenarioFormState();
+    if (adminNotificationSettingsCache[key]) {
+        adminNotificationSettingsCache[key].enabled = isChecked;
+    }
+    renderAdminNotificationScenarios();
+    markAdminNotifDirty();
+}
+
+function updateScenarioLivePreview(key) {
+    const titleEl = document.getElementById(`scen-title-${key}`);
+    const bodyEl = document.getElementById(`scen-body-${key}`);
+    const prevTitleEl = document.getElementById(`scen-preview-title-${key}`);
+    const prevBodyEl = document.getElementById(`scen-preview-body-${key}`);
+    const def = DEFAULT_NOTIFICATION_SCENARIOS[key];
+
+    const rawTitle = (titleEl && titleEl.value) || (def ? def.title : '');
+    const rawBody = (bodyEl && bodyEl.value) || (def ? def.body : '');
+
+    let formatOpts = {};
+    if (key === 'daily_reminder') {
+        const daysBeforeEl = document.getElementById(`scen-days-before-${key}`);
+        const parsedDays = daysBeforeEl ? parseInt(daysBeforeEl.value, 10) : 1;
+        formatOpts = {
+            adaptManana: true,
+            daysBefore: !isNaN(parsedDays) ? parsedDays : 1
+        };
+    }
+
+    if (prevTitleEl) prevTitleEl.innerText = formatNotificationTemplateString(rawTitle, {}, formatOpts);
+    if (prevBodyEl) prevBodyEl.innerText = formatNotificationTemplateString(rawBody, {}, formatOpts);
+}
+
+function insertVariableIntoScenario(key, varToken) {
+    const targetField = lastFocusedScenarioField[key] === 'title' ? 'title' : 'body';
+    const inputEl = document.getElementById(`scen-${targetField}-${key}`);
+    if (!inputEl) return;
+
+    const start = inputEl.selectionStart !== undefined ? inputEl.selectionStart : inputEl.value.length;
+    const end = inputEl.selectionEnd !== undefined ? inputEl.selectionEnd : inputEl.value.length;
+    const val = inputEl.value || '';
+    inputEl.value = val.slice(0, start) + varToken + val.slice(end);
+    inputEl.focus();
+    const nextPos = start + varToken.length;
+    if (typeof inputEl.setSelectionRange === 'function') {
+        inputEl.setSelectionRange(nextPos, nextPos);
+    }
+    updateScenarioLivePreview(key);
+    markAdminNotifDirty();
+}
+
+function markAdminNotifDirty() {
+    const statusEl = document.getElementById('admin-notif-save-status');
+    if (statusEl) {
+        statusEl.style.color = '#d97706';
+        statusEl.style.fontWeight = '600';
+        statusEl.innerText = '⚠️ Tienes cambios pendientes por guardar. Presiona "Guardar Configuración".';
+    }
+}
+
+function resetSingleNotificationScenario(key) {
+    adminNotificationSettingsCache = collectCurrentScenarioFormState();
+    adminNotificationSettingsCache[key] = cloneDefaultScenario(key);
+    renderAdminNotificationScenarios();
+    markAdminNotifDirty();
+    showToast("Escenario restaurado a sus valores originales. Recuerda presionar Guardar.", "info");
+}
+
+async function resetAllNotificationScenariosToDefault() {
+    const confirmed = await showConfirm(
+        "¿Restaurar los 8 escenarios a sus textos, horarios y canales originales?",
+        "Restaurar Originales",
+        "#5d7aa9"
+    );
+    if (!confirmed) return;
+
+    adminNotificationSettingsCache = mergeWithDefaultScenarios({});
+    renderAdminNotificationScenarios();
+    await saveAdminNotificationSettings();
+}
+
+async function saveAdminNotificationSettings() {
+    const scenariosPayload = collectCurrentScenarioFormState();
+    adminNotificationSettingsCache = scenariosPayload;
+
+    const btnTop = document.getElementById('btn-save-notif-settings-top');
+    const btnBottom = document.getElementById('btn-save-notif-settings-bottom');
+    if (btnTop) btnTop.disabled = true;
+    if (btnBottom) btnBottom.disabled = true;
+
+    try {
+        await db.collection('settings').doc('notifications').set({
+            scenarios: scenariosPayload,
+            updatedAt: new Date().toISOString()
+        }, { merge: true });
+
+        // Also update client cache if app.js is loaded in the same window
+        if (typeof window.refreshClientNotificationSettings === 'function') {
+            window.refreshClientNotificationSettings(scenariosPayload);
+        }
+
+        const statusEl = document.getElementById('admin-notif-save-status');
+        if (statusEl) {
+            statusEl.style.color = '#28a745';
+            statusEl.style.fontWeight = '600';
+            statusEl.innerText = '✓ Configuración guardada en la base de datos.';
+        }
+        showToast("¡Configuración de notificaciones guardada con éxito!");
+    } catch (err) {
+        console.error("Error saving notification settings:", err);
+        showToast("Error al guardar configuración: " + err.message, "error");
+    } finally {
+        if (btnTop) btnTop.disabled = false;
+        if (btnBottom) btnBottom.disabled = false;
+    }
+}
+
+window.loadAdminNotificationCommandCenter = loadAdminNotificationCommandCenter;
+window.setManualNotifAudience = setManualNotifAudience;
+window.toggleManualNotifRecipientDrawer = toggleManualNotifRecipientDrawer;
+window.toggleSingleManualNotifRecipient = toggleSingleManualNotifRecipient;
+window.selectAllVisibleManualNotifRecipients = selectAllVisibleManualNotifRecipients;
+window.renderManualNotifRecipientsList = renderManualNotifRecipientsList;
+window.insertVariableIntoManualNotif = insertVariableIntoManualNotif;
+window.updateManualNotifPreview = updateManualNotifPreview;
+window.sendManualAdminNotification = sendManualAdminNotification;
+window.handleScenarioEnabledToggle = handleScenarioEnabledToggle;
+window.handleReportReminderModeChange = handleReportReminderModeChange;
+window.updateScenarioLivePreview = updateScenarioLivePreview;
+window.insertVariableIntoScenario = insertVariableIntoScenario;
+window.markAdminNotifDirty = markAdminNotifDirty;
+window.resetSingleNotificationScenario = resetSingleNotificationScenario;
+window.resetAllNotificationScenariosToDefault = resetAllNotificationScenariosToDefault;
+window.saveAdminNotificationSettings = saveAdminNotificationSettings;
+
 // For Node.js testing
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
         formatSpanishDate
     };
 }
+

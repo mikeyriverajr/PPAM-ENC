@@ -1152,8 +1152,9 @@ function hasThirtyMinutesPassedSinceShiftEnd(shift) {
   if (!shift || !shift.date) return false;
   const shiftEndDate = getShiftEndDate(shift);
   if (!shiftEndDate) return shift.date < getTodayString();
+  const delayMins = getClientPostShiftDelayMinutes();
   const diffMinutes = (Date.now() - shiftEndDate.getTime()) / (1000 * 60);
-  return diffMinutes >= 30;
+  return diffMinutes >= delayMins;
 }
 
 function getMyReportForShift(shift) {
@@ -3016,6 +3017,7 @@ function renderNotificationsList() {
         else if (notif.type === 'shift_assigned' || notif.type === 'schedule_published') { icon = 'event_available'; accent = '#28a745'; }
         else if (notif.type === 'shift_removed' || notif.type === 'shift_deleted') { icon = 'event_busy'; accent = '#dc3545'; }
         else if (notif.type === 'partner_joined' || notif.type === 'partner_left') { icon = 'group'; accent = '#2b6cb0'; }
+        else if (notif.type === 'admin_broadcast') { icon = 'campaign'; accent = '#5d7aa9'; }
 
         const bg = isUnread ? '#f0f7ff' : '#ffffff';
         const border = isUnread ? '#b8d4f5' : '#e2e8f0';
@@ -3139,29 +3141,98 @@ async function handleNotificationGoToShifts(notifId) {
     switchTab('mine');
 }
 
-// Client-side verification for shifts that ended >= 30 minutes ago without a report
+let clientNotificationScenariosCache = null;
+let clientNotificationScenariosLoaded = false;
+
+async function ensureClientNotificationScenariosLoaded() {
+    if (clientNotificationScenariosLoaded && clientNotificationScenariosCache) {
+        return clientNotificationScenariosCache;
+    }
+    try {
+        const docSnap = await db.collection('settings').doc('notifications').get();
+        clientNotificationScenariosCache = docSnap.exists ? ((docSnap.data() || {}).scenarios || {}) : {};
+        clientNotificationScenariosLoaded = true;
+    } catch (e) {
+        clientNotificationScenariosCache = {};
+        clientNotificationScenariosLoaded = true;
+    }
+    return clientNotificationScenariosCache;
+}
+
+function getClientPostShiftDelayMinutes() {
+    const repCfg = clientNotificationScenariosCache && clientNotificationScenariosCache.report_reminder;
+    if (repCfg && typeof repCfg.delayMinutes === 'number' && repCfg.delayMinutes >= 5) {
+        return repCfg.delayMinutes;
+    }
+    return 30;
+}
+
+function isShiftReadyForPostShiftReminder(shift, repCfg = {}) {
+    if (!shift || !shift.date) return false;
+    const timingMode = repCfg.timingMode === 'next_days' ? 'next_days' : 'same_day';
+    const todayStr = getTodayString();
+
+    if (timingMode === 'next_days') {
+        const daysAfter = typeof repCfg.daysAfter === 'number' && repCfg.daysAfter >= 1 ? repCfg.daysAfter : 1;
+        const sendHour = typeof repCfg.sendHour === 'number' && repCfg.sendHour >= 0 ? repCfg.sendHour : 9;
+
+        const shiftDateMidnight = new Date(`${shift.date}T00:00:00`);
+        const todayMidnight = new Date(`${todayStr}T00:00:00`);
+        if (isNaN(shiftDateMidnight.getTime()) || isNaN(todayMidnight.getTime())) return false;
+
+        const diffDays = Math.round((todayMidnight.getTime() - shiftDateMidnight.getTime()) / (1000 * 60 * 60 * 24));
+        if (diffDays < daysAfter) return false;
+        if (diffDays === daysAfter) {
+            return new Date().getHours() >= sendHour;
+        }
+        return true;
+    }
+
+    // Default mode: 'same_day'
+    if (shift.date < todayStr) return false;
+    return hasThirtyMinutesPassedSinceShiftEnd(shift);
+}
+
+function refreshClientNotificationSettings(newScenarios) {
+    if (newScenarios && typeof newScenarios === 'object') {
+        clientNotificationScenariosCache = newScenarios;
+        clientNotificationScenariosLoaded = true;
+    }
+}
+
+// Client-side verification for shifts that ended >= configured delay (default 30 min) or next-day schedule without a report
 // Ensures an In-App notification and friendly reminder are generated even if Cloud Functions cron hasn't run yet
 async function checkAndTriggerClientPostShiftReminders(pendingShifts) {
     if (!currentUserPublisherId || !Array.isArray(pendingShifts) || pendingShifts.length === 0) return;
 
-    const todayStr = getTodayString();
+    await ensureClientNotificationScenariosLoaded();
+    const repCfg = (clientNotificationScenariosCache && clientNotificationScenariosCache.report_reminder) || {};
+    if (repCfg.enabled === false) return;
+    if (repCfg.channels && repCfg.channels.inApp === false) return;
+
     const eligibleShifts = pendingShifts.filter(s =>
         s &&
         s.id &&
         s.id !== '__demo_report_shift__' &&
-        s.date >= todayStr &&
-        hasThirtyMinutesPassedSinceShiftEnd(s) &&
+        isShiftReadyForPostShiftReminder(s, repCfg) &&
         !getMyReportForShift(s)
     );
 
     if (eligibleShifts.length === 0) return;
+
+    const rawTitleTemplate = (typeof repCfg.title === 'string' && repCfg.title.trim())
+        ? repCfg.title.trim()
+        : '📝 ¡Recuerda tu Informe de Turno!';
+    const rawBodyTemplate = (typeof repCfg.body === 'string' && repCfg.body.trim())
+        ? repCfg.body.trim()
+        : 'Esperamos que hayas tenido un excelente turno en {ubicacion} ({horario}). Cuando puedas, por favor entra a la aplicación para completar tu breve informe de turno.';
 
     for (const shift of eligibleShifts) {
         const dedupeId = `report_reminder_${shift.id}_${currentUserPublisherId}`;
         const localDedupeKey = `ppam_rep_rem_${dedupeId}`;
         const sessionToastKey = `ppam_30m_toast_${dedupeId}`;
 
-        const alreadyInMemory = Array.isArray(userNotificationsList) && userNotificationsList.some(
+        const alreadyInMemory = Array.isArray(userNotificationsCache) && userNotificationsCache.some(
             n => n.id === dedupeId || (n.type === 'report_reminder' && n.shiftId === shift.id)
         );
         if (alreadyInMemory || localStorage.getItem(localDedupeKey)) {
@@ -3172,8 +3243,16 @@ async function checkAndTriggerClientPostShiftReminders(pendingShifts) {
             const notifRef = db.collection('notifications').doc(dedupeId);
             const snap = await notifRef.get();
             if (!snap.exists) {
-                const title = '📝 ¡Recuerda tu Informe de Turno!';
-                const body = `Esperamos que hayas tenido un excelente turno en ${shift.location} (${shift.time}). Cuando puedas, por favor completa tu breve informe en la aplicación.`;
+                const firstName = (currentPubData && currentPubData.firstName) || 'hermano(a)';
+                const replaceVars = (str) => str
+                    .replace(/\{nombre\}/gi, firstName)
+                    .replace(/\{ubicacion\}/gi, shift.location || 'tu ubicación')
+                    .replace(/\{horario\}/gi, shift.time || '')
+                    .replace(/\{fecha\}/gi, formatSpanishDate(shift.date));
+
+                const title = replaceVars(rawTitleTemplate);
+                const body = replaceVars(rawBodyTemplate);
+
                 await notifRef.set({
                     publisherId: currentUserPublisherId,
                     title: title,
@@ -3204,6 +3283,7 @@ window.markAllNotificationsAsRead = markAllNotificationsAsRead;
 window.clearReadNotifications = clearReadNotifications;
 window.handleNotificationReportClick = handleNotificationReportClick;
 window.handleNotificationGoToShifts = handleNotificationGoToShifts;
+window.refreshClientNotificationSettings = refreshClientNotificationSettings;
 
 
 

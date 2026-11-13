@@ -248,7 +248,17 @@ function renderTemplate(templateStr, vars = {}, options = {}) {
     const fechaVal = vars.fecha || '';
     const cuandoVal = vars.cuando || (options.daysBefore !== undefined ? getCuandoPhraseForDaysBefore(options.daysBefore, fechaVal) : 'mañana');
 
-    let formatted = templateStr
+    let sourceStr = templateStr;
+    if (options.adaptManana && options.daysBefore !== undefined && parseInt(options.daysBefore, 10) !== 1) {
+        const timePhraseRegex = /(?:en\s+\d+\s+días\s*\(el\s*\{fecha\}\)|en\s+\d+\s+días\s*\(el\s*[^)]+\)|en\s+\d+\s+días|mañana|hoy)/i;
+        sourceStr = sourceStr.replace(timePhraseRegex, match => {
+            const isCap = match[0] === match[0].toUpperCase() && match[0] !== match[0].toLowerCase();
+            if (!isCap) return cuandoVal;
+            return cuandoVal.charAt(0).toUpperCase() + cuandoVal.slice(1);
+        });
+    }
+
+    return sourceStr
         .replace(/\{nombre\}/gi, vars.nombre || 'hermano(a)')
         .replace(/\{cuando\}/gi, cuandoVal)
         .replace(/\{ubicacion\}/gi, vars.ubicacion || 'Local')
@@ -258,16 +268,6 @@ function renderTemplate(templateStr, vars = {}, options = {}) {
         .replace(/\{periodo\}/gi, vars.periodo || 'el nuevo periodo')
         .replace(/\{cantidad\}/gi, vars.cantidad !== undefined ? String(vars.cantidad) : '1')
         .replace(/\{turnos_texto\}/gi, vars.turnos_texto || 'turnos asignados');
-
-    if (options.adaptManana && options.daysBefore !== undefined && parseInt(options.daysBefore, 10) !== 1) {
-        formatted = formatted.replace(/\bmañana\b/gi, match => {
-            const isCapitalized = match[0] === match[0].toUpperCase();
-            if (!isCapitalized) return cuandoVal;
-            return cuandoVal.charAt(0).toUpperCase() + cuandoVal.slice(1);
-        });
-    }
-
-    return formatted;
 }
 
 exports.notifyShiftChanges = functions.firestore

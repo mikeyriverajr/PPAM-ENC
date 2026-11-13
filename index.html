@@ -1304,6 +1304,9 @@
                     </p>
                 </div>
                 <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                    <button type="button" onclick="verifyNotificationSettingsInDatabase(true)" class="btn-action" style="background: #eef4ff; color: #2c5282; border: 1px solid #cdddf7; padding: 9px 14px; font-size: 0.85em;">
+                        <span class="material-symbols-outlined" style="font-size: 18px;">database</span> Verificar en Base de Datos
+                    </button>
                     <button type="button" onclick="resetAllNotificationScenariosToDefault()" class="btn-action" style="background: #f8f9fa; color: #555; border: 1px solid #ccc; padding: 9px 14px; font-size: 0.85em;">
                         <span class="material-symbols-outlined" style="font-size: 18px;">restart_alt</span> Restaurar Originales
                     </button>
@@ -1311,6 +1314,10 @@
                         <span class="material-symbols-outlined" style="font-size: 18px;">save</span> Guardar Configuración
                     </button>
                 </div>
+            </div>
+
+            <div id="admin-notif-db-status-box" style="background: #f8fafd; border: 1px solid #dce4ee; border-left: 4px solid #5d7aa9; border-radius: 8px; padding: 12px 15px; margin-bottom: 16px; font-size: 0.86em; color: #333;">
+                Consultando estado guardado en la base de datos (<code>settings/notifications</code>)...
             </div>
 
             <div id="admin-notif-scenarios-container" style="display: flex; flex-direction: column; gap: 16px;">
@@ -1468,7 +1475,7 @@
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-messaging-compat.js"></script>
 <script src="firebase-config.js"></script>
 <script>window.PPAM_UNIFIED_APP = true;</script>
-<script src="app.js?v=23"></script>
-<script src="app-admin.js?v=23"></script>
+<script src="app.js?v=24"></script>
+<script src="app-admin.js?v=24"></script>
 </body>
 </html>

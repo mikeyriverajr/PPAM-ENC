@@ -3328,6 +3328,7 @@ const DEFAULT_NOTIFICATION_SCENARIOS = {
 
 let adminNotificationSettingsCache = null;
 let adminNotifSettingsLoaded = false;
+let adminNotifLastSavedMeta = { existsInDb: false, updatedAt: null };
 let lastFocusedScenarioField = {}; // { [scenarioKey]: 'title' | 'body' }
 
 // State for Module 1: Manual On-Demand Notification
@@ -3342,6 +3343,31 @@ function getCuandoPhraseForDaysBefore(daysBefore, sampleDateStr = '15 de Noviemb
     if (days === 0) return 'hoy';
     if (days === 1) return 'mañana';
     return `en ${days} días (el ${sampleDateStr})`;
+}
+
+function getTemplatePhraseForDaysBefore(daysBefore) {
+    const parsed = parseInt(daysBefore, 10);
+    const days = !isNaN(parsed) ? parsed : 1;
+    if (days === 0) return 'hoy';
+    if (days === 1) return 'mañana';
+    return `en ${days} días (el {fecha})`;
+}
+
+// Automatically adapts the editable template text in Notification 7 when daysBefore changes
+function adaptDailyReminderBodyTemplate(rawBody, daysBefore) {
+    if (!rawBody || typeof rawBody !== 'string') return rawBody;
+    const targetPhrase = getTemplatePhraseForDaysBefore(daysBefore);
+
+    // Match any of the standard time phrases ("mañana", "hoy", "en X días (el {fecha})", "en X días")
+    const timePhraseRegex = /(?:en\s+\d+\s+días\s*\(el\s*\{fecha\}\)|en\s+\d+\s+días\s*\(el\s*[^)]+\)|en\s+\d+\s+días|mañana|hoy)/i;
+    if (timePhraseRegex.test(rawBody)) {
+        return rawBody.replace(timePhraseRegex, match => {
+            const isCap = match[0] === match[0].toUpperCase() && match[0] !== match[0].toLowerCase();
+            if (!isCap) return targetPhrase;
+            return targetPhrase.charAt(0).toUpperCase() + targetPhrase.slice(1);
+        });
+    }
+    return rawBody;
 }
 
 function cloneDefaultScenario(key) {
@@ -3378,6 +3404,10 @@ function mergeWithDefaultScenarios(savedScenarios) {
         if (def.daysBefore !== undefined) {
             const parsedDays = parseInt(saved.daysBefore, 10);
             merged[key].daysBefore = !isNaN(parsedDays) && parsedDays >= 0 && parsedDays <= 14 ? parsedDays : def.daysBefore;
+            // Ensure body text reflects the configured daysBefore even if saved before the auto-adapter
+            if (key === 'daily_reminder' && merged[key].daysBefore !== 1 && /\bmañana\b|mañana/i.test(merged[key].body)) {
+                merged[key].body = adaptDailyReminderBodyTemplate(merged[key].body, merged[key].daysBefore);
+            }
         }
         if (def.sendHour !== undefined) {
             const parsedHour = parseInt(saved.sendHour, 10);
@@ -3403,7 +3433,13 @@ function formatNotificationTemplateString(template, vars = {}, options = {}) {
     const fechaVal = vars.fecha || '15 de Noviembre';
     const cuandoVal = vars.cuando || (options.daysBefore !== undefined ? getCuandoPhraseForDaysBefore(options.daysBefore, fechaVal) : 'mañana');
 
-    let formatted = template
+    // If adapting for daily_reminder, first adapt the template phrase if needed
+    let sourceTemplate = template;
+    if (options.adaptManana && options.daysBefore !== undefined && parseInt(options.daysBefore, 10) !== 1) {
+        sourceTemplate = adaptDailyReminderBodyTemplate(sourceTemplate, options.daysBefore);
+    }
+
+    let formatted = sourceTemplate
         .replace(/\{nombre\}/gi, vars.nombre || 'Juan')
         .replace(/\{cuando\}/gi, cuandoVal)
         .replace(/\{ubicacion\}/gi, vars.ubicacion || 'Costanera')
@@ -3413,15 +3449,6 @@ function formatNotificationTemplateString(template, vars = {}, options = {}) {
         .replace(/\{periodo\}/gi, vars.periodo || '1 al 30 de Noviembre')
         .replace(/\{cantidad\}/gi, vars.cantidad !== undefined ? String(vars.cantidad) : '3')
         .replace(/\{turnos_texto\}/gi, vars.turnos_texto || 'turnos asignados');
-
-    // Smart adaptation of "mañana" when daysBefore is not 1 on daily_reminder
-    if (options.adaptManana && options.daysBefore !== undefined && parseInt(options.daysBefore, 10) !== 1) {
-        formatted = formatted.replace(/\bmañana\b/gi, match => {
-            const isCapitalized = match[0] === match[0].toUpperCase();
-            if (!isCapitalized) return cuandoVal;
-            return cuandoVal.charAt(0).toUpperCase() + cuandoVal.slice(1);
-        });
-    }
 
     return formatted;
 }
@@ -3433,6 +3460,11 @@ async function ensureAdminNotificationSettingsLoaded(forceReload = false) {
     try {
         const docSnap = await db.collection('settings').doc('notifications').get();
         const savedData = docSnap.exists ? (docSnap.data() || {}) : {};
+        adminNotifLastSavedMeta = {
+            existsInDb: docSnap.exists,
+            updatedAt: savedData.updatedAt || null,
+            rawDailyReminder: savedData.scenarios && savedData.scenarios.daily_reminder ? savedData.scenarios.daily_reminder : null
+        };
         adminNotificationSettingsCache = mergeWithDefaultScenarios(savedData.scenarios || {});
         adminNotifSettingsLoaded = true;
     } catch (err) {
@@ -3441,6 +3473,109 @@ async function ensureAdminNotificationSettingsLoaded(forceReload = false) {
         adminNotifSettingsLoaded = true;
     }
     return adminNotificationSettingsCache;
+}
+
+async function verifyNotificationSettingsInDatabase(showToastNotice = false) {
+    const statusBox = document.getElementById('admin-notif-db-status-box');
+    if (statusBox) {
+        statusBox.innerHTML = `<span style="color:#5d7aa9; font-weight:600;">🔄 Consultando Firestore en vivo (<code>settings/notifications</code>)...</span>`;
+    }
+    try {
+        let docSnap;
+        try {
+            docSnap = await db.collection('settings').doc('notifications').get({ source: 'server' });
+        } catch (_) {
+            docSnap = await db.collection('settings').doc('notifications').get();
+        }
+
+        if (!docSnap.exists) {
+            adminNotifLastSavedMeta = { existsInDb: false, updatedAt: null, rawDailyReminder: null };
+            if (statusBox) {
+                statusBox.innerHTML = `
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                        <div>
+                            <strong style="color:#2c5282;">ℹ️ Base de Datos (Firestore):</strong> Aún no se ha guardado un documento personalizado en <code>settings/notifications</code>. Están activos los valores originales por defecto.
+                        </div>
+                        <span style="font-size:0.8em; color:#666;">Presiona "Guardar Configuración" para registrar cambios en la BD.</span>
+                    </div>
+                `;
+            }
+            if (showToastNotice) showToast("Aún no hay cambios guardados en settings/notifications.", "info");
+            return;
+        }
+
+        const data = docSnap.data() || {};
+        const scenarios = data.scenarios || {};
+        const daily = scenarios.daily_reminder || {};
+        const report = scenarios.report_reminder || {};
+        const updatedDateStr = data.updatedAt ? new Date(data.updatedAt).toLocaleString('es-PY') : 'Fecha desconocida';
+
+        const savedDaysBefore = typeof daily.daysBefore === 'number' ? daily.daysBefore : 1;
+        const savedHour = typeof daily.sendHour === 'number' ? daily.sendHour : 8;
+        const savedBody = daily.body || DEFAULT_NOTIFICATION_SCENARIOS.daily_reminder.body;
+        const daysLabel = savedDaysBefore === 0 ? 'El mismo día (Hoy)' : (savedDaysBefore === 1 ? '1 día antes (Mañana)' : `${savedDaysBefore} días antes`);
+
+        // If the DB had daysBefore !== 1 but the old "mañana" text, auto-heal it in Firestore right now!
+        if (savedDaysBefore !== 1 && /mañana/i.test(savedBody)) {
+            const healedBody = adaptDailyReminderBodyTemplate(savedBody, savedDaysBefore);
+            if (healedBody !== savedBody) {
+                await db.collection('settings').doc('notifications').set({
+                    scenarios: {
+                        ...scenarios,
+                        daily_reminder: {
+                            ...daily,
+                            body: healedBody
+                        }
+                    },
+                    updatedAt: new Date().toISOString()
+                }, { merge: true });
+                daily.body = healedBody;
+                if (adminNotificationSettingsCache && adminNotificationSettingsCache.daily_reminder) {
+                    adminNotificationSettingsCache.daily_reminder.body = healedBody;
+                }
+                const bodyInput = document.getElementById('scen-body-daily_reminder');
+                if (bodyInput) {
+                    bodyInput.value = healedBody;
+                    updateScenarioLivePreview('daily_reminder');
+                }
+            }
+        }
+
+        const repModeLabel = report.timingMode === 'next_days'
+            ? `${report.daysAfter || 1} día(s) después a las ${String(report.sendHour || 9).padStart(2, '0')}:00 hs`
+            : `El mismo día, ${report.delayMinutes || 30} min después`;
+
+        if (statusBox) {
+            statusBox.innerHTML = `
+                <div style="display:flex; flex-direction:column; gap:6px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                        <strong style="color:#155724; display:flex; align-items:center; gap:5px;">
+                            <span class="material-symbols-outlined" style="font-size:18px; color:#28a745;">verified</span>
+                            Confirmado en Base de Datos Firestore (<code>settings/notifications</code>)
+                        </strong>
+                        <span style="font-size:0.8em; color:#555; font-variant-numeric:tabular-nums;">Último guardado: <strong>${updatedDateStr}</strong></span>
+                    </div>
+                    <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap:8px; margin-top:4px; background:#fff; border:1px solid #e2e8f0; border-radius:6px; padding:8px 12px; font-size:0.92em;">
+                        <div>
+                            <strong style="color:#2c5282;">Notificación 7 en BD:</strong> ${daily.enabled === false ? '⏸️ Pausada' : '✅ Activa'} • <strong>${daysLabel}</strong> a las <strong>${String(savedHour).padStart(2, '0')}:00 hs</strong>
+                            <div style="font-size:0.85em; color:#555; margin-top:2px;">Texto en BD: <em>"${daily.body || savedBody}"</em></div>
+                        </div>
+                        <div>
+                            <strong style="color:#2c5282;">Notificación 8 en BD:</strong> ${report.enabled === false ? '⏸️ Pausada' : '✅ Activa'} • <strong>${repModeLabel}</strong>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+        if (showToastNotice) {
+            showToast(`Verificado en BD: Notificación 7 está configurada a "${daysLabel}" (${String(savedHour).padStart(2, '0')}:00 hs).`);
+        }
+    } catch (err) {
+        console.error("Error verifying settings/notifications in DB:", err);
+        if (statusBox) {
+            statusBox.innerHTML = `<span style="color:#dc3545;">⚠️ No se pudo verificar en la base de datos: ${err.message}</span>`;
+        }
+    }
 }
 
 function getEffectiveAdminNotificationScenario(key) {
@@ -3483,6 +3618,7 @@ async function loadAdminNotificationCommandCenter() {
     await setManualNotifAudience(manualNotifAudienceMode || 'active');
     updateManualNotifPreview();
     renderAdminNotificationScenarios();
+    await verifyNotificationSettingsInDatabase(false);
 }
 
 async function setManualNotifAudience(mode) {
@@ -3812,26 +3948,31 @@ function renderAdminNotificationScenarios() {
             }
             timingControlHtml = `
                 <div style="background:#f4f7fb; border:1px solid #dce4ee; border-radius:8px; padding:12px 14px; margin-bottom:12px;">
-                    <div style="font-size:0.85em; color:#2c5282; font-weight:700; margin-bottom:8px; display:flex; align-items:center; gap:6px;">
-                        <span class="material-symbols-outlined" style="font-size:18px; color:#5d7aa9;">calendar_clock</span>
-                        Programación del Recordatorio (Día + Hora):
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+                        <div style="font-size:0.85em; color:#2c5282; font-weight:700; display:flex; align-items:center; gap:6px;">
+                            <span class="material-symbols-outlined" style="font-size:18px; color:#5d7aa9;">calendar_clock</span>
+                            Programación del Recordatorio (Día + Hora):
+                        </div>
+                        <button type="button" id="btn-run-daily-reminder-now" onclick="runDailyReminderNowFromAdmin()" style="background:#2c5282; color:#fff; border:none; padding:6px 12px; border-radius:6px; font-size:0.78em; font-weight:600; cursor:pointer; display:inline-flex; align-items:center; gap:5px;" title="Busca los turnos programados para la fecha objetivo (Hoy + Días antes) y envía el recordatorio ahora mismo">
+                            <span class="material-symbols-outlined" style="font-size:15px;">bolt</span> Ejecutar Recordatorio Ahora (Turnos Reales)
+                        </button>
                     </div>
                     <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:10px; align-items:center;">
                         <div>
                             <label for="scen-days-before-${key}" style="font-size:0.78em; color:#4a5568; font-weight:600; display:block; margin-bottom:4px;">1. ¿Cuántos días antes del turno?</label>
-                            <select id="scen-days-before-${key}" onchange="updateScenarioLivePreview('${key}'); markAdminNotifDirty();" style="width:100%; padding:8px 10px; border:1px solid #cbd5e0; border-radius:6px; font-size:0.88em; font-weight:600; background:#fff;">
+                            <select id="scen-days-before-${key}" onchange="handleDailyReminderDaysChange()" style="width:100%; padding:8px 10px; border:1px solid #cbd5e0; border-radius:6px; font-size:0.88em; font-weight:600; background:#fff;">
                                 ${daysBeforeOptions}
                             </select>
                         </div>
                         <div>
-                            <label for="scen-hour-${key}" style="font-size:0.78em; color:#4a5568; font-weight:600; display:block; margin-bottom:4px;">2. ¿A qué hora enviarlo?</label>
+                            <label for="scen-hour-${key}" style="font-size:0.78em; color:#4a5568; font-weight:600; display:block; margin-bottom:4px;">2. ¿A qué hora enviarlo automáticamente?</label>
                             <select id="scen-hour-${key}" onchange="markAdminNotifDirty()" style="width:100%; padding:8px 10px; border:1px solid #cbd5e0; border-radius:6px; font-size:0.88em; font-weight:600; background:#fff; font-variant-numeric:tabular-nums;">
                                 ${hourOptions}
                             </select>
                         </div>
                     </div>
                     <div style="margin-top:8px; font-size:0.78em; color:#4a5568;">
-                        💡 La palabra <strong>mañana</strong> o la variable <strong>{cuando}</strong> se adapta sola según los días elegidos (<em>hoy</em>, <em>mañana</em> o <em>en X días</em>).
+                        💡 Al cambiar los días antes, el <strong>Texto del Mensaje</strong> y la <strong>Vista Previa</strong> se actualizan automáticamente (<em>hoy</em>, <em>mañana</em> o <em>en X días (el {fecha})</em>). Recuerda presionar <strong>Guardar Configuración</strong>.
                     </div>
                 </div>
             `;
@@ -3908,11 +4049,15 @@ function renderAdminNotificationScenarios() {
             </button>
         `).join('');
 
+        const effectiveBodyForDisplay = key === 'daily_reminder'
+            ? adaptDailyReminderBodyTemplate(cfg.body, typeof cfg.daysBefore === 'number' ? cfg.daysBefore : 1)
+            : cfg.body;
+
         const formatOpts = key === 'daily_reminder'
             ? { adaptManana: true, daysBefore: typeof cfg.daysBefore === 'number' ? cfg.daysBefore : 1 }
             : {};
         const previewTitle = formatNotificationTemplateString(cfg.title, {}, formatOpts);
-        const previewBody = formatNotificationTemplateString(cfg.body, {}, formatOpts);
+        const previewBody = formatNotificationTemplateString(effectiveBodyForDisplay, {}, formatOpts);
 
         return `
             <div id="scen-card-${key}" style="background:${isEnabled ? '#fff' : '#fafafa'}; border:1px solid ${isEnabled ? '#dce4ee' : '#e2e8f0'}; border-radius:10px; padding:18px; transition:opacity 0.2s;">
@@ -3932,6 +4077,9 @@ function renderAdminNotificationScenarios() {
                             <input type="checkbox" id="scen-enabled-${key}" ${isEnabled ? 'checked' : ''} onchange="handleScenarioEnabledToggle('${key}', this.checked)" style="width:16px; height:16px; accent-color:#28a745; margin:0;">
                             <span>Habilitado</span>
                         </label>
+                        <button type="button" onclick="sendTestScenarioToAdmin('${key}')" style="background:#eef4ff; color:#2c5282; border:1px solid #cdddf7; padding:6px 10px; border-radius:6px; font-size:0.8em; font-weight:600; cursor:pointer;" title="Envía una notificación de prueba de este escenario a tu propio usuario ahora mismo">
+                            🧪 Probar conmigo
+                        </button>
                         <button type="button" onclick="resetSingleNotificationScenario('${key}')" style="background:#fff; color:#666; border:1px solid #ccc; padding:6px 10px; border-radius:6px; font-size:0.8em; font-weight:600; cursor:pointer;" title="Restaurar este escenario a su texto y horario original">
                             Restaurar original
                         </button>
@@ -3966,7 +4114,7 @@ function renderAdminNotificationScenarios() {
                         </div>
                         <div class="form-group" style="margin-bottom:6px;">
                             <label for="scen-body-${key}" style="font-size:0.83em; margin-bottom:4px;">Texto del Mensaje</label>
-                            <textarea id="scen-body-${key}" rows="2" onfocus="lastFocusedScenarioField['${key}']='body'" oninput="updateScenarioLivePreview('${key}'); markAdminNotifDirty();" style="width:100%; padding:9px 11px; border:1px solid #ddd; border-radius:6px; box-sizing:border-box; font-size:0.92em; font-family:inherit; resize:vertical;">${cfg.body.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</textarea>
+                            <textarea id="scen-body-${key}" rows="2" onfocus="lastFocusedScenarioField['${key}']='body'" oninput="updateScenarioLivePreview('${key}'); markAdminNotifDirty();" style="width:100%; padding:9px 11px; border:1px solid #ddd; border-radius:6px; box-sizing:border-box; font-size:0.92em; font-family:inherit; resize:vertical;">${effectiveBodyForDisplay.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</textarea>
                         </div>
                         <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
                             <span style="font-size:0.75em; color:#666;">Variables disponibles:</span>
@@ -3985,6 +4133,21 @@ function renderAdminNotificationScenarios() {
             </div>
         `;
     }).join('');
+}
+
+function handleDailyReminderDaysChange() {
+    const daysBeforeEl = document.getElementById('scen-days-before-daily_reminder');
+    const bodyEl = document.getElementById('scen-body-daily_reminder');
+    if (!daysBeforeEl) return;
+
+    const parsedDays = parseInt(daysBeforeEl.value, 10);
+    const days = !isNaN(parsedDays) ? parsedDays : 1;
+
+    if (bodyEl && bodyEl.value) {
+        bodyEl.value = adaptDailyReminderBodyTemplate(bodyEl.value, days);
+    }
+    updateScenarioLivePreview('daily_reminder');
+    markAdminNotifDirty();
 }
 
 function handleReportReminderModeChange() {
@@ -4024,6 +4187,10 @@ function collectCurrentScenarioFormState() {
             const daysBeforeEl = document.getElementById(`scen-days-before-${key}`);
             const parsedDays = daysBeforeEl ? parseInt(daysBeforeEl.value, 10) : def.daysBefore;
             collected[key].daysBefore = !isNaN(parsedDays) ? parsedDays : def.daysBefore;
+            collected[key].body = adaptDailyReminderBodyTemplate(collected[key].body, collected[key].daysBefore);
+            if (bodyEl && bodyEl.value !== collected[key].body) {
+                bodyEl.value = collected[key].body;
+            }
 
             const hourEl = document.getElementById(`scen-hour-${key}`);
             const parsedHour = hourEl ? parseInt(hourEl.value, 10) : def.sendHour;
@@ -4080,6 +4247,213 @@ function updateScenarioLivePreview(key) {
 
     if (prevTitleEl) prevTitleEl.innerText = formatNotificationTemplateString(rawTitle, {}, formatOpts);
     if (prevBodyEl) prevBodyEl.innerText = formatNotificationTemplateString(rawBody, {}, formatOpts);
+}
+
+// Sends a real test notification of a scenario to the currently logged-in Admin publisher
+async function sendTestScenarioToAdmin(key) {
+    const currentState = collectCurrentScenarioFormState();
+    const cfg = currentState[key];
+    if (!cfg) return;
+
+    // Find target publisher for the logged-in admin (or let them know who receives it)
+    let targetPub = null;
+    if (typeof currentUserPublisherId !== 'undefined' && currentUserPublisherId) {
+        targetPub = allPublishers.find(p => p.id === currentUserPublisherId);
+    }
+    if (!targetPub && auth.currentUser && auth.currentUser.email) {
+        const emailLower = auth.currentUser.email.toLowerCase();
+        targetPub = allPublishers.find(p => (p.notificationEmail || '').toLowerCase() === emailLower);
+    }
+    if (!targetPub && allPublishers.length > 0) {
+        targetPub = allPublishers[0];
+    }
+
+    if (!targetPub) {
+        showToast("No se encontró un perfil de publicador para enviar la prueba.", "error");
+        return;
+    }
+
+    const daysBefore = key === 'daily_reminder' ? (typeof cfg.daysBefore === 'number' ? cfg.daysBefore : 1) : 1;
+    const sampleDate = new Date();
+    sampleDate.setDate(sampleDate.getDate() + daysBefore);
+    const sampleDateStr = formatSpanishDate(formatDate(sampleDate));
+
+    const formatOpts = key === 'daily_reminder' ? { adaptManana: true, daysBefore } : {};
+    const vars = {
+        nombre: targetPub.firstName || 'Juan',
+        cuando: getCuandoPhraseForDaysBefore(daysBefore, sampleDateStr),
+        fecha: sampleDateStr,
+        ubicacion: 'Costanera',
+        horario: '08:00 - 10:00',
+        companero: 'Pedro Gómez',
+        periodo: '1 al 30 de Noviembre',
+        cantidad: '3',
+        turnos_texto: 'turnos asignados'
+    };
+
+    const renderedTitle = formatNotificationTemplateString(cfg.title, vars, formatOpts);
+    const renderedBody = formatNotificationTemplateString(cfg.body, vars, formatOpts);
+
+    const confirmed = await showConfirm(
+        `¿Enviar una prueba de "${DEFAULT_NOTIFICATION_SCENARIOS[key]?.name || key}" a ${targetPub.firstName} ${targetPub.lastName}?\n\nMensaje: "${renderedBody}"`,
+        "Enviar Prueba Ahora",
+        "#5d7aa9"
+    );
+    if (!confirmed) return;
+
+    try {
+        if (cfg.channels.inApp !== false) {
+            await db.collection('notifications').add({
+                publisherId: targetPub.id,
+                title: renderedTitle,
+                body: renderedBody,
+                type: key,
+                shiftId: null,
+                read: false,
+                createdAt: new Date().toISOString()
+            });
+        }
+
+        if ((cfg.channels.push !== false || cfg.channels.email !== false) && typeof firebase.functions === 'function') {
+            try {
+                const sendCustomNotification = firebase.functions().httpsCallable('sendCustomNotification');
+                await sendCustomNotification({
+                    recipientIds: [targetPub.id],
+                    title: renderedTitle,
+                    body: renderedBody,
+                    channels: {
+                        inApp: false,
+                        push: cfg.channels.push !== false,
+                        email: cfg.channels.email !== false
+                    },
+                    inAppCreatedByClient: cfg.channels.inApp !== false
+                });
+            } catch (fnErr) {
+                console.warn("Cloud function push/email test warning:", fnErr);
+            }
+        }
+
+        showToast(`¡Prueba enviada a ${targetPub.firstName}! Revisa la Campanita 🔔 en la barra superior.`);
+    } catch (err) {
+        console.error("Error sending test scenario:", err);
+        showToast("Error al enviar prueba: " + err.message, "error");
+    }
+}
+
+// Immediately evaluates and sends Notification 7 for real shifts scheduled on (Today + daysBefore)
+async function runDailyReminderNowFromAdmin() {
+    const currentState = collectCurrentScenarioFormState();
+    const cfg = currentState.daily_reminder;
+    if (!cfg) return;
+
+    const daysBefore = typeof cfg.daysBefore === 'number' ? cfg.daysBefore : 1;
+    const targetDate = new Date();
+    targetDate.setDate(targetDate.getDate() + daysBefore);
+    const targetDateStr = formatDate(targetDate);
+    const formattedTargetDate = formatSpanishDate(targetDateStr);
+    const cuandoPhrase = getCuandoPhraseForDaysBefore(daysBefore, formattedTargetDate);
+
+    const btn = document.getElementById('btn-run-daily-reminder-now');
+    if (btn) {
+        btn.disabled = true;
+        btn.innerText = 'Buscando turnos...';
+    }
+
+    try {
+        const snap = await db.collection('shifts').where('date', '==', targetDateStr).get();
+        if (snap.empty) {
+            showToast(`No hay turnos programados en el calendario para el ${formattedTargetDate} (${daysBefore === 0 ? 'hoy' : (daysBefore === 1 ? 'mañana' : `en ${daysBefore} días`)}).`, "info");
+            return;
+        }
+
+        const shiftEntries = [];
+        snap.forEach(doc => {
+            const d = doc.data() || {};
+            const realPubs = (d.participants || []).filter(uid => uid && uid !== 'Disponible');
+            if (realPubs.length > 0) {
+                shiftEntries.push({ id: doc.id, ...d, realPubs });
+            }
+        });
+
+        if (shiftEntries.length === 0) {
+            showToast(`Hay ${snap.size} turno(s) el ${formattedTargetDate}, pero ninguno tiene publicadores asignados aún.`, "info");
+            return;
+        }
+
+        const totalRecipients = shiftEntries.reduce((acc, s) => acc + s.realPubs.length, 0);
+        const confirmed = await showConfirm(
+            `Se encontraron ${shiftEntries.length} turno(s) para el ${formattedTargetDate} (${cuandoPhrase}) con ${totalRecipients} asignaciones.\n\n¿Enviar el recordatorio ahora mismo a estos publicadores?`,
+            "Enviar Recordatorios Ahora",
+            "#28a745"
+        );
+        if (!confirmed) return;
+
+        // Save current settings first so DB is in sync
+        await saveAdminNotificationSettings();
+
+        const formatOpts = { adaptManana: true, daysBefore };
+        const nowIso = new Date().toISOString();
+        let sentCount = 0;
+
+        for (const shift of shiftEntries) {
+            for (const pubId of shift.realPubs) {
+                const pub = allPublishers.find(p => p.id === pubId);
+                const firstName = (pub && pub.firstName) || 'hermano(a)';
+                const vars = {
+                    nombre: firstName,
+                    cuando: cuandoPhrase,
+                    ubicacion: shift.location || 'Local',
+                    horario: shift.time || '',
+                    fecha: formattedTargetDate
+                };
+                const title = formatNotificationTemplateString(cfg.title, vars, formatOpts);
+                const body = formatNotificationTemplateString(cfg.body, vars, formatOpts);
+
+                if (cfg.channels.inApp !== false) {
+                    const dedupeId = `daily_reminder_${shift.id}_${pubId}_${daysBefore}d`;
+                    await db.collection('notifications').doc(dedupeId).set({
+                        publisherId: pubId,
+                        title: title,
+                        body: body,
+                        type: 'daily_reminder',
+                        shiftId: shift.id,
+                        read: false,
+                        createdAt: nowIso
+                    });
+                }
+
+                if ((cfg.channels.push !== false || cfg.channels.email !== false) && typeof firebase.functions === 'function') {
+                    try {
+                        const sendCustomNotification = firebase.functions().httpsCallable('sendCustomNotification');
+                        await sendCustomNotification({
+                            recipientIds: [pubId],
+                            title: title,
+                            body: body,
+                            channels: {
+                                inApp: false,
+                                push: cfg.channels.push !== false,
+                                email: cfg.channels.email !== false
+                            },
+                            inAppCreatedByClient: true
+                        });
+                    } catch (fnErr) {
+                        console.warn("Cloud function push/email reminder warning:", fnErr);
+                    }
+                }
+                sentCount++;
+            }
+        }
+
+        showToast(`¡Recordatorios enviados con éxito (${sentCount} avisos para el ${formattedTargetDate})!`);
+    } catch (err) {
+        console.error("Error running daily reminder manually:", err);
+        showToast("Error al ejecutar recordatorios: " + err.message, "error");
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = `<span class="material-symbols-outlined" style="font-size:15px;">bolt</span> Ejecutar Recordatorio Ahora (Turnos Reales)`;
+        }
+    }
 }
 
 function insertVariableIntoScenario(key, varToken) {
@@ -4156,6 +4530,7 @@ async function saveAdminNotificationSettings() {
             statusEl.style.fontWeight = '600';
             statusEl.innerText = '✓ Configuración guardada en la base de datos.';
         }
+        await verifyNotificationSettingsInDatabase(false);
         showToast("¡Configuración de notificaciones guardada con éxito!");
     } catch (err) {
         console.error("Error saving notification settings:", err);
@@ -4167,6 +4542,7 @@ async function saveAdminNotificationSettings() {
 }
 
 window.loadAdminNotificationCommandCenter = loadAdminNotificationCommandCenter;
+window.verifyNotificationSettingsInDatabase = verifyNotificationSettingsInDatabase;
 window.setManualNotifAudience = setManualNotifAudience;
 window.toggleManualNotifRecipientDrawer = toggleManualNotifRecipientDrawer;
 window.toggleSingleManualNotifRecipient = toggleSingleManualNotifRecipient;
@@ -4176,7 +4552,10 @@ window.insertVariableIntoManualNotif = insertVariableIntoManualNotif;
 window.updateManualNotifPreview = updateManualNotifPreview;
 window.sendManualAdminNotification = sendManualAdminNotification;
 window.handleScenarioEnabledToggle = handleScenarioEnabledToggle;
+window.handleDailyReminderDaysChange = handleDailyReminderDaysChange;
 window.handleReportReminderModeChange = handleReportReminderModeChange;
+window.sendTestScenarioToAdmin = sendTestScenarioToAdmin;
+window.runDailyReminderNowFromAdmin = runDailyReminderNowFromAdmin;
 window.updateScenarioLivePreview = updateScenarioLivePreview;
 window.insertVariableIntoScenario = insertVariableIntoScenario;
 window.markAdminNotifDirty = markAdminNotifDirty;

@@ -1269,6 +1269,7 @@ async function loadMyShifts() {
     }
 
     if (myCurrentShifts.length > 0) {
+      checkAndTriggerClientDailyReminders(myCurrentShifts);
       myCurrentShifts.forEach(shift => {
         const partnerRowsHtml = getPartnerRowsHtmlForMisTurnos(shift);
         const contactHtml = getShiftContactHtml(shift);
@@ -3272,6 +3273,91 @@ async function checkAndTriggerClientPostShiftReminders(pendingShifts) {
             }
         } catch (err) {
             console.warn("Could not create client post-shift reminder:", err);
+        }
+    }
+}
+
+// Client-side verification for upcoming shifts matching Notification 7 (daily_reminder: Today + daysBefore, after sendHour)
+async function checkAndTriggerClientDailyReminders(upcomingShifts) {
+    if (!currentUserPublisherId || !Array.isArray(upcomingShifts) || upcomingShifts.length === 0) return;
+
+    await ensureClientNotificationScenariosLoaded();
+    const dailyCfg = (clientNotificationScenariosCache && clientNotificationScenariosCache.daily_reminder) || {};
+    if (dailyCfg.enabled === false) return;
+    if (dailyCfg.channels && dailyCfg.channels.inApp === false) return;
+
+    const daysBefore = typeof dailyCfg.daysBefore === 'number' && dailyCfg.daysBefore >= 0 ? dailyCfg.daysBefore : 1;
+    const sendHour = typeof dailyCfg.sendHour === 'number' && dailyCfg.sendHour >= 0 ? dailyCfg.sendHour : 8;
+
+    const now = new Date();
+    if (now.getHours() < sendHour) return;
+
+    const targetDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysBefore);
+    const y = targetDate.getFullYear();
+    const m = String(targetDate.getMonth() + 1).padStart(2, '0');
+    const d = String(targetDate.getDate()).padStart(2, '0');
+    const targetDateStr = `${y}-${m}-${d}`;
+
+    const matchingShifts = upcomingShifts.filter(s => s && s.id && s.date === targetDateStr);
+    if (matchingShifts.length === 0) return;
+
+    const rawTitleTemplate = (typeof dailyCfg.title === 'string' && dailyCfg.title.trim())
+        ? dailyCfg.title.trim()
+        : 'Recordatorio de Turno 📅';
+    const rawBodyTemplate = (typeof dailyCfg.body === 'string' && dailyCfg.body.trim())
+        ? dailyCfg.body.trim()
+        : 'Hola {nombre}, recuerda que tienes un turno mañana en {ubicacion} ({horario}).';
+
+    for (const shift of matchingShifts) {
+        const dedupeId = `daily_reminder_${shift.id}_${currentUserPublisherId}_${daysBefore}d`;
+        const localDedupeKey = `ppam_daily_rem_${dedupeId}`;
+
+        const alreadyInMemory = Array.isArray(userNotificationsCache) && userNotificationsCache.some(
+            n => n.id === dedupeId || (n.type === 'daily_reminder' && n.shiftId === shift.id)
+        );
+        if (alreadyInMemory || localStorage.getItem(localDedupeKey)) {
+            continue;
+        }
+
+        try {
+            const notifRef = db.collection('notifications').doc(dedupeId);
+            const snap = await notifRef.get();
+            if (!snap.exists) {
+                const firstName = (currentPubData && currentPubData.firstName) || 'hermano(a)';
+                const formattedDate = formatSpanishDate(shift.date);
+                const cuandoPhrase = daysBefore === 0
+                    ? 'hoy'
+                    : (daysBefore === 1 ? 'mañana' : `en ${daysBefore} días (el ${formattedDate})`);
+
+                const replaceDailyVars = (str) => {
+                    let s = str;
+                    if (daysBefore !== 1) {
+                        const timePhraseRegex = /(?:en\s+\d+\s+días\s*\(el\s*\{fecha\}\)|en\s+\d+\s+días\s*\(el\s*[^)]+\)|en\s+\d+\s+días|mañana|hoy)/i;
+                        s = s.replace(timePhraseRegex, cuandoPhrase);
+                    }
+                    return s
+                        .replace(/\{nombre\}/gi, firstName)
+                        .replace(/\{cuando\}/gi, cuandoPhrase)
+                        .replace(/\{ubicacion\}/gi, shift.location || 'Local')
+                        .replace(/\{horario\}/gi, shift.time || '')
+                        .replace(/\{fecha\}/gi, formattedDate);
+                };
+
+                await notifRef.set({
+                    publisherId: currentUserPublisherId,
+                    title: replaceDailyVars(rawTitleTemplate),
+                    body: replaceDailyVars(rawBodyTemplate),
+                    type: 'daily_reminder',
+                    shiftId: shift.id,
+                    read: false,
+                    createdAt: new Date().toISOString()
+                });
+                localStorage.setItem(localDedupeKey, '1');
+            } else {
+                localStorage.setItem(localDedupeKey, '1');
+            }
+        } catch (err) {
+            console.warn("Could not create client daily reminder:", err);
         }
     }
 }

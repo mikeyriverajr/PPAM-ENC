@@ -2820,17 +2820,31 @@ async function loadPublisherShiftHistory(pub) {
     }
 }
 
+let monthlyHighlightsCache = { months: {} };
+let currentReportsSubView = 'list';
+
 async function loadShiftReports() {
     const container = document.getElementById('reports-list-container');
     if (!container) return;
     container.innerHTML = '<p style="color: #666; text-align: center;">Cargando informes de turno...</p>';
 
     try {
-        const [pubSnap, shiftsSnap, locsSnap] = await Promise.all([
+        const [pubSnap, shiftsSnap, locsSnap, hlDoc] = await Promise.all([
             db.collection('publishers').orderBy('firstName').get(),
             db.collection('shifts').orderBy('date', 'desc').get(),
-            db.collection('locations').get()
+            db.collection('locations').get(),
+            db.collection('settings').doc('monthly_highlights').get().catch(() => null)
         ]);
+
+        if (hlDoc && hlDoc.exists) {
+            const hlData = hlDoc.data() || {};
+            monthlyHighlightsCache = {
+                months: (hlData.months && typeof hlData.months === 'object') ? hlData.months : {},
+                updatedAt: hlData.updatedAt || null
+            };
+        } else {
+            monthlyHighlightsCache = { months: {}, updatedAt: null };
+        }
 
         allPublishers = [];
         pubSnap.forEach(doc => {
@@ -2862,14 +2876,61 @@ async function loadShiftReports() {
 
         const monthSelect = document.getElementById('rep-month-filter');
         const currentSelectedMonth = monthSelect ? monthSelect.value : '';
+        const sortedMonths = Array.from(monthsSet).sort().reverse();
         if (monthSelect) {
-            const monthNames = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"];
             monthSelect.innerHTML = '<option value="">Todos los meses</option>';
-            Array.from(monthsSet).sort().reverse().forEach(ym => {
-                const [y, m] = ym.split('-');
-                const mName = monthNames[parseInt(m, 10) - 1] || m;
+            sortedMonths.forEach(ym => {
                 const sel = ym === currentSelectedMonth ? 'selected' : '';
-                monthSelect.innerHTML += `<option value="${ym}" ${sel}>${mName} ${y}</option>`;
+                monthSelect.innerHTML += `<option value="${ym}" ${sel}>${formatMonthYearSpanish(ym)}</option>`;
+            });
+        }
+
+        // Populate both Admin Operational Report & Participant Newsletter month selectors
+        const hlMonthsSet = new Set(sortedMonths);
+        Object.keys(monthlyHighlightsCache.months || {}).forEach(ym => {
+            if (/^\d{4}-\d{2}$/.test(ym)) hlMonthsSet.add(ym);
+        });
+        if (hlMonthsSet.size === 0) {
+            const now = new Date();
+            hlMonthsSet.add(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`);
+        }
+        const sortedHlMonths = Array.from(hlMonthsSet).sort().reverse();
+        const hlSelect = document.getElementById('hl-month-select');
+        const hlAdminSelect = document.getElementById('hl-admin-month-select');
+
+        const prevHlVal = (hlSelect && hlSelect.value) || (hlAdminSelect && hlAdminSelect.value) || '';
+        let defaultHlMonth = sortedHlMonths[0];
+        if (prevHlVal && hlMonthsSet.has(prevHlVal)) {
+            defaultHlMonth = prevHlVal;
+        } else if (currentSelectedMonth && hlMonthsSet.has(currentSelectedMonth)) {
+            defaultHlMonth = currentSelectedMonth;
+        } else {
+            const mergedIdx = buildMergedShiftReportsIndex();
+            const latestWithReport = sortedHlMonths.find(ym =>
+                adminShiftsCache.some(s => s.date && s.date.startsWith(ym) && Object.keys(mergedIdx[s.id] || {}).length > 0)
+            );
+            if (latestWithReport) defaultHlMonth = latestWithReport;
+        }
+
+        if (hlSelect) {
+            hlSelect.innerHTML = '';
+            sortedHlMonths.forEach(ym => {
+                const opt = document.createElement('option');
+                opt.value = ym;
+                const rec = monthlyHighlightsCache.months && monthlyHighlightsCache.months[ym];
+                opt.textContent = formatMonthYearSpanish(ym) + (rec && rec.published ? ' (Publicado)' : '');
+                if (ym === defaultHlMonth) opt.selected = true;
+                hlSelect.appendChild(opt);
+            });
+        }
+        if (hlAdminSelect) {
+            hlAdminSelect.innerHTML = '';
+            sortedHlMonths.forEach(ym => {
+                const opt = document.createElement('option');
+                opt.value = ym;
+                opt.textContent = formatMonthYearSpanish(ym);
+                if (ym === defaultHlMonth) opt.selected = true;
+                hlAdminSelect.appendChild(opt);
             });
         }
 
@@ -2884,6 +2945,11 @@ async function loadShiftReports() {
         }
 
         renderShiftReports();
+        if (currentReportsSubView === 'admin_report') {
+            renderAdminMonthlyReport();
+        } else if (currentReportsSubView === 'newsletter') {
+            renderMonthlyHighlightsStudio();
+        }
     } catch (e) {
         console.error("Error loading shift reports:", e);
         container.innerHTML = '<p style="color: #dc3545; text-align: center;">Error al cargar los informes.</p>';
@@ -3003,23 +3069,40 @@ function renderShiftReports() {
 
     const displayList = filteredSubmittedForKpi.filter(entry => {
         if (statusFilter === 'comments') return entry.comments.length > 0;
+        if (statusFilter === 'starred') {
+            const mKey = (entry.shift.date || '').substring(0, 7);
+            return entry.comments.length > 0 && isReportStarred(entry.shift.id, entry.publisherId, mKey);
+        }
         return true;
     });
 
     if (displayList.length === 0) {
-        container.innerHTML = '<div style="text-align: center; padding: 30px; background: #f9f9f9; border-radius: 10px; border: 1px dashed #ccc; color: #666;">No se encontraron informes de turno para los filtros seleccionados.</div>';
+        const emptyMsg = statusFilter === 'starred'
+            ? 'Aún no hay experiencias destacadas con estos filtros. Usa el botón "Destacar" en cualquier informe con comentario.'
+            : 'No se encontraron informes de turno para los filtros seleccionados.';
+        container.innerHTML = `<div style="text-align: center; padding: 30px; background: #f9f9f9; border-radius: 10px; border: 1px dashed #ccc; color: #666;">${emptyMsg}</div>`;
         return;
     }
 
     displayList.forEach(entry => {
         const s = entry.shift;
+        const entryMonthKey = (s.date || '').substring(0, 7);
+        const hasComment = entry.comments.length > 0;
+        const starred = hasComment && isReportStarred(s.id, entry.publisherId, entryMonthKey);
+
         const card = document.createElement('div');
         const borderLeftColor = entry.reportStatus === 'cancelled' ? '#dc3545' : (entry.reportStatus === 'partner' ? '#5d7aa9' : '#28a745');
         card.style.cssText = `background: white; border: 1px solid #eaeaea; border-left: 5px solid ${borderLeftColor}; border-radius: 10px; padding: 18px 20px; box-shadow: 0 2px 6px rgba(0,0,0,0.02);`;
-        const commentBlock = entry.comments
-            ? `<div style="margin-top: 12px; background: #f8faff; border: 1px solid #e2eaf5; border-radius: 8px; padding: 12px 15px; color: #2d3748; font-size: 0.95em; line-height: 1.5;">
-                 <strong style="color: #5d7aa9; display: block; font-size: 0.82em; text-transform: uppercase; margin-bottom: 4px;">Experiencia / Comentario:</strong>
-                 ${entry.comments.replace(/</g, '&lt;').replace(/>/g, '&gt;')}
+        const commentBlock = hasComment
+            ? `<div style="margin-top: 12px; background: ${starred ? '#fffbeb' : '#f8faff'}; border: 1px solid ${starred ? '#fde68a' : '#e2eaf5'}; border-radius: 8px; padding: 12px 15px; color: #2d3748; font-size: 0.95em; line-height: 1.5;">
+                 <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px;">
+                   <strong style="color: ${starred ? '#b45309' : '#5d7aa9'}; font-size: 0.82em; text-transform: uppercase;">${starred ? 'Experiencia Destacada para Resumen Mensual' : 'Experiencia / Comentario'}</strong>
+                   <button type="button" class="btn-star-report ${starred ? 'starred' : ''}" onclick="toggleStarShiftReport('${s.id}', '${entry.publisherId}', '${entryMonthKey}')" title="${starred ? 'Quitar de experiencias destacadas del mes' : 'Destacar esta experiencia para el Resumen Mensual'}">
+                     <span class="material-symbols-outlined" style="font-size: 16px; font-variation-settings: 'FILL' ${starred ? 1 : 0};">star</span>
+                     ${starred ? 'Destacada' : 'Destacar'}
+                   </button>
+                 </div>
+                 ${escapeHtmlForHighlights(entry.comments)}
                </div>`
             : `<div style="margin-top: 8px; font-size: 0.85em; color: #999; font-style: italic;">Sin comentarios adicionales.</div>`;
 
@@ -3159,6 +3242,11 @@ async function saveAdminEditedReport() {
         closeAdminEditReportModal();
         showToast("Informe de turno actualizado con éxito.");
         renderShiftReports();
+        if (currentReportsSubView === 'admin_report') {
+            renderAdminMonthlyReport();
+        } else if (currentReportsSubView === 'newsletter') {
+            renderMonthlyHighlightsStudio();
+        }
         if (currentViewId === pubId && document.getElementById('pub-view-modal')?.style.display === 'flex' && pub) {
             await loadPublisherShiftHistory(pub);
         }
@@ -3206,6 +3294,11 @@ async function deleteAdminShiftReport(shiftId, pubId) {
 
         showToast("Informe eliminado exitosamente.");
         renderShiftReports();
+        if (currentReportsSubView === 'admin_report') {
+            renderAdminMonthlyReport();
+        } else if (currentReportsSubView === 'newsletter') {
+            renderMonthlyHighlightsStudio();
+        }
         if (currentViewId === pubId && document.getElementById('pub-view-modal')?.style.display === 'flex' && pub) {
             await loadPublisherShiftHistory(pub);
         }
@@ -3213,6 +3306,2253 @@ async function deleteAdminShiftReport(shiftId, pubId) {
         console.error("Error deleting shift report:", e);
         showToast("Error al eliminar el informe: " + e.message, "error");
     }
+}
+
+// ==========================================
+// ADMIN INTERNAL REPORT & PARTICIPANT NEWSLETTER STUDIO
+// ==========================================
+const HL_MONTH_NAMES_ES = [
+    "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
+    "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"
+];
+const HL_MONTH_SHORT_ES = [
+    "Ene", "Feb", "Mar", "Abr", "May", "Jun",
+    "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"
+];
+
+let editingNewsletterExperienceKey = null;
+
+function escapeHtmlForHighlights(str) {
+    return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function formatMonthYearSpanish(ym) {
+    if (!ym || !/^\d{4}-\d{2}$/.test(ym)) return ym || '';
+    const [y, m] = ym.split('-');
+    const idx = parseInt(m, 10) - 1;
+    return `${HL_MONTH_NAMES_ES[idx] || m} ${y}`;
+}
+
+function formatShortMonthSpanish(ym) {
+    if (!ym || !/^\d{4}-\d{2}$/.test(ym)) return ym || '';
+    const [y, m] = ym.split('-');
+    const idx = parseInt(m, 10) - 1;
+    return `${HL_MONTH_SHORT_ES[idx] || m} '${y.slice(-2)}`;
+}
+
+function getPreviousMonthKey(ym) {
+    if (!ym || !/^\d{4}-\d{2}$/.test(ym)) return '';
+    const [yStr, mStr] = ym.split('-');
+    let y = parseInt(yStr, 10);
+    let m = parseInt(mStr, 10) - 1;
+    if (m < 1) {
+        m = 12;
+        y -= 1;
+    }
+    return `${y}-${String(m).padStart(2, '0')}`;
+}
+
+function getLastNMonthKeys(endYm, count = 6) {
+    const keys = [];
+    let cursor = endYm;
+    for (let i = 0; i < count; i++) {
+        if (!cursor) break;
+        keys.unshift(cursor);
+        cursor = getPreviousMonthKey(cursor);
+    }
+    return keys;
+}
+
+function getStarKey(shiftId, pubId) {
+    return `${shiftId}__${pubId}`;
+}
+
+function getDefaultNewsletterHeadline(monthKey) {
+    return `Boletín de ${formatMonthYearSpanish(monthKey)}`;
+}
+
+function getDefaultNewsletterSubtitle() {
+    return 'Agradecemos el entusiasmo y el apoyo constante de cada hermano en la predicación pública.';
+}
+
+function getDefaultNewsletterFields(monthKey, data) {
+    const monthLabel = (data && data.monthLabel) || formatMonthYearSpanish(monthKey);
+    const cur = (data && data.current) || {};
+    const deltas = (data && data.deltas) || {};
+    const interactions = Number(cur.totalInteractions) || 0;
+    const completedShifts = Number(cur.completedShifts) || 0;
+    const activePubs = Number(cur.activePublishersCount) || 0;
+    const expCount = Number(cur.experiencesCount) || 0;
+
+    const positiveGrowthNote = (deltas.interactions && deltas.interactions.direction === 'up')
+        ? deltas.interactions.text.replace(' vs. mes anterior', ' vs. mes ant.')
+        : 'Conversaciones en el mes';
+
+    return {
+        mastheadLeft: 'PPAM Encarnación',
+        mastheadRight: `Boletín Mensual · ${monthLabel}`,
+        editionKicker: `Edición de ${monthLabel}`,
+        showMetricsBand: true,
+        metric1Value: String(interactions),
+        metric1Label: 'Interacciones',
+        metric1Sub: positiveGrowthNote,
+        metric2Value: String(completedShifts),
+        metric2Label: 'Turnos Realizados',
+        metric2Sub: 'Presencia constante en los puntos',
+        metric3Value: String(activePubs),
+        metric3Label: 'Publicadores Participantes',
+        metric3Sub: `${expCount} ${expCount === 1 ? 'experiencia compartida' : 'experiencias compartidas'}`,
+        noteSectionTitle: 'Nota del Mes',
+        featuredSectionTitle: 'Experiencias del Mes',
+        moreStoriesSectionTitle: 'Más Experiencias',
+        showTrendChart: true,
+        trendSectionTitle: 'Nuestro Ritmo en los Últimos 6 Meses',
+        trendSectionSubtitle: 'Interacciones por mes',
+        footerLeft: 'PPAM Encarnación · Predicación Pública',
+        footerRight: 'Gracias por su valioso apoyo este mes'
+    };
+}
+
+function getHighlightsMonthRecord(monthKey) {
+    if (!monthlyHighlightsCache || typeof monthlyHighlightsCache !== 'object') {
+        monthlyHighlightsCache = { months: {} };
+    }
+    if (!monthlyHighlightsCache.months || typeof monthlyHighlightsCache.months !== 'object') {
+        monthlyHighlightsCache.months = {};
+    }
+    const existing = monthlyHighlightsCache.months[monthKey] || {};
+    const rawEdits = (existing.editedExperiences && typeof existing.editedExperiences === 'object')
+        ? existing.editedExperiences
+        : {};
+    const clonedEdits = {};
+    Object.keys(rawEdits).forEach(k => {
+        if (rawEdits[k] && typeof rawEdits[k] === 'object') {
+            clonedEdits[k] = {
+                title: typeof rawEdits[k].title === 'string' ? rawEdits[k].title : '',
+                text: typeof rawEdits[k].text === 'string' ? rawEdits[k].text : '',
+                authorOverride: typeof rawEdits[k].authorOverride === 'string' ? rawEdits[k].authorOverride : '',
+                locationOverride: typeof rawEdits[k].locationOverride === 'string' ? rawEdits[k].locationOverride : '',
+                dateOverride: typeof rawEdits[k].dateOverride === 'string' ? rawEdits[k].dateOverride : ''
+            };
+        }
+    });
+
+    const rawCustomExp = (existing.customExperiences && typeof existing.customExperiences === 'object')
+        ? existing.customExperiences
+        : {};
+    const clonedCustomExp = {};
+    Object.keys(rawCustomExp).forEach(k => {
+        if (rawCustomExp[k] && typeof rawCustomExp[k] === 'object') {
+            clonedCustomExp[k] = {
+                title: typeof rawCustomExp[k].title === 'string' ? rawCustomExp[k].title : '',
+                comments: typeof rawCustomExp[k].comments === 'string' ? rawCustomExp[k].comments : '',
+                location: typeof rawCustomExp[k].location === 'string' ? rawCustomExp[k].location : '',
+                dateLabel: typeof rawCustomExp[k].dateLabel === 'string' ? rawCustomExp[k].dateLabel : '',
+                publisherName: typeof rawCustomExp[k].publisherName === 'string' ? rawCustomExp[k].publisherName : ''
+            };
+        }
+    });
+
+    const rawCustomFields = (existing.customFields && typeof existing.customFields === 'object')
+        ? { ...existing.customFields }
+        : {};
+
+    return {
+        starredKeys: Array.isArray(existing.starredKeys) ? existing.starredKeys.slice() : [],
+        featuredKeys: Array.isArray(existing.featuredKeys) ? existing.featuredKeys.slice() : null,
+        editedExperiences: clonedEdits,
+        customExperiences: clonedCustomExp,
+        customFields: rawCustomFields,
+        newsletterHeadline: typeof existing.newsletterHeadline === 'string' ? existing.newsletterHeadline : '',
+        newsletterSubtitle: typeof existing.newsletterSubtitle === 'string' ? existing.newsletterSubtitle : '',
+        adminNote: typeof existing.adminNote === 'string' ? existing.adminNote : '',
+        anonymousQuotes: Boolean(existing.anonymousQuotes),
+        published: Boolean(existing.published),
+        publishedAt: existing.publishedAt || null,
+        snapshot: existing.snapshot || null
+    };
+}
+
+function getEffectiveFeaturedKeys(rec) {
+    if (!rec) return [];
+    if (Array.isArray(rec.featuredKeys)) {
+        return rec.featuredKeys.filter(k => rec.starredKeys.includes(k));
+    }
+    return rec.starredKeys.length > 0 ? [rec.starredKeys[0]] : [];
+}
+
+function isReportStarred(shiftId, pubId, monthKey) {
+    if (!monthKey || !monthlyHighlightsCache || !monthlyHighlightsCache.months) return false;
+    const rec = monthlyHighlightsCache.months[monthKey];
+    if (!rec || !Array.isArray(rec.starredKeys)) return false;
+    return rec.starredKeys.includes(getStarKey(shiftId, pubId));
+}
+
+function buildMergedShiftReportsIndex() {
+    const pubReportsByShiftId = {};
+    allPublishers.forEach(pub => {
+        if (pub.shiftReports && typeof pub.shiftReports === 'object') {
+            Object.keys(pub.shiftReports).forEach(sId => {
+                if (!pubReportsByShiftId[sId]) pubReportsByShiftId[sId] = {};
+                pubReportsByShiftId[sId][pub.id] = pub.shiftReports[sId];
+            });
+        }
+    });
+
+    const mergedByShiftId = {};
+    adminShiftsCache.forEach(shift => {
+        mergedByShiftId[shift.id] = {
+            ...(shift.reports || {}),
+            ...(pubReportsByShiftId[shift.id] || {})
+        };
+    });
+    return mergedByShiftId;
+}
+
+function computeSingleMonthMetrics(monthKey, mergedByShiftId) {
+    let totalInteractions = 0;
+    let completedShifts = 0;
+    let cancelledShifts = 0;
+    let finishedShiftsWithParticipants = 0;
+    let reportedFinishedShifts = 0;
+    let totalSubmittedReports = 0;
+    let experiencesCount = 0;
+    const activePublisherIds = new Set();
+    const commentEntries = [];
+    const pendingShiftItems = [];
+    const locationMap = {};
+
+    const ensureLoc = (locName) => {
+        const key = (locName || 'Sin ubicación').trim();
+        if (!locationMap[key]) {
+            locationMap[key] = {
+                location: key,
+                completedShifts: 0,
+                cancelledShifts: 0,
+                pendingShifts: 0,
+                interactions: 0,
+                commentsCount: 0
+            };
+        }
+        return locationMap[key];
+    };
+
+    adminShiftsCache.forEach(shift => {
+        if (!shift.date || !shift.date.startsWith(monthKey)) return;
+
+        const locBucket = ensureLoc(shift.location);
+        const realParticipants = (shift.participants || []).filter(id => id && id !== 'Disponible');
+        const reportsMap = mergedByShiftId[shift.id] || {};
+        const reportKeys = Object.keys(reportsMap);
+        const shiftFinished = isAdminShiftFinished(shift);
+
+        if (shiftFinished && realParticipants.length > 0) {
+            finishedShiftsWithParticipants += 1;
+            realParticipants.forEach(pid => activePublisherIds.add(pid));
+            if (reportKeys.length > 0) {
+                reportedFinishedShifts += 1;
+            } else {
+                locBucket.pendingShifts += 1;
+                pendingShiftItems.push({
+                    shiftId: shift.id,
+                    date: shift.date,
+                    dateLabel: formatSpanishDate(shift.date),
+                    time: shift.time || '',
+                    location: shift.location || 'Ubicación',
+                    participantsText: realParticipants.map(id => getPublisherNameById(id)).join(', ')
+                });
+            }
+        }
+
+        let shiftHasCompleted = false;
+        let shiftHasCancelled = false;
+
+        reportKeys.forEach(pubId => {
+            const rep = reportsMap[pubId];
+            if (!rep) return;
+            totalSubmittedReports += 1;
+            activePublisherIds.add(pubId);
+            const repStatus = rep.reportStatus || 'completed';
+            const interactions = repStatus === 'completed' ? (Number(rep.interactions) || 0) : 0;
+            const comments = (rep.comments || '').trim();
+
+            if (repStatus === 'completed') {
+                shiftHasCompleted = true;
+                totalInteractions += interactions;
+                locBucket.interactions += interactions;
+            } else if (repStatus === 'partner') {
+                shiftHasCompleted = true;
+            } else if (repStatus === 'cancelled') {
+                shiftHasCancelled = true;
+            }
+
+            if (comments.length > 0) {
+                experiencesCount += 1;
+                locBucket.commentsCount += 1;
+                const pubName = rep.publisherName || getPublisherNameById(pubId);
+                commentEntries.push({
+                    starKey: getStarKey(shift.id, pubId),
+                    shiftId: shift.id,
+                    publisherId: pubId,
+                    publisherName: pubName,
+                    date: shift.date,
+                    dateLabel: formatSpanishDate(shift.date),
+                    time: shift.time || '',
+                    location: shift.location || 'Ubicación',
+                    interactions: interactions,
+                    comments: comments,
+                    reportStatus: repStatus
+                });
+            }
+        });
+
+        if (shiftHasCompleted) {
+            completedShifts += 1;
+            locBucket.completedShifts += 1;
+        } else if (shiftHasCancelled) {
+            cancelledShifts += 1;
+            locBucket.cancelledShifts += 1;
+        }
+    });
+
+    const reportCompletionRate = finishedShiftsWithParticipants > 0
+        ? Math.min(100, Math.round((reportedFinishedShifts / finishedShiftsWithParticipants) * 100))
+        : (totalSubmittedReports > 0 ? 100 : 0);
+
+    const locationBreakdown = Object.values(locationMap)
+        .filter(item => item.completedShifts > 0 || item.cancelledShifts > 0 || item.pendingShifts > 0 || item.interactions > 0)
+        .map(item => ({
+            ...item,
+            avgInteractions: item.completedShifts > 0 ? (item.interactions / item.completedShifts) : 0
+        }))
+        .sort((a, b) => b.interactions - a.interactions || b.completedShifts - a.completedShifts || a.location.localeCompare(b.location));
+
+    commentEntries.sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.interactions - a.interactions);
+    pendingShiftItems.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+
+    return {
+        monthKey,
+        totalInteractions,
+        completedShifts,
+        cancelledShifts,
+        pendingShiftsCount: pendingShiftItems.length,
+        pendingShiftItems,
+        finishedShiftsWithParticipants,
+        reportedFinishedShifts,
+        totalSubmittedReports,
+        reportCompletionRate,
+        experiencesCount,
+        activePublishersCount: activePublisherIds.size,
+        avgInteractionsPerShift: completedShifts > 0 ? (totalInteractions / completedShifts) : 0,
+        locationBreakdown,
+        commentEntries
+    };
+}
+
+function buildDeltaDescriptor(currentVal, prevVal, isPercentagePoints = false) {
+    const diff = currentVal - prevVal;
+    if (isPercentagePoints) {
+        if (diff > 0) return { direction: 'up', cls: 'hl-delta-up', text: `▲ +${diff} pts vs. mes anterior` };
+        if (diff < 0) return { direction: 'down', cls: 'hl-delta-down', text: `▼ ${diff} pts vs. mes anterior` };
+        return { direction: 'flat', cls: 'hl-delta-flat', text: 'Sin cambio vs. mes anterior' };
+    }
+    if (prevVal === 0 && currentVal === 0) {
+        return { direction: 'flat', cls: 'hl-delta-flat', text: 'Sin datos en mes anterior' };
+    }
+    if (prevVal === 0 && currentVal > 0) {
+        return { direction: 'up', cls: 'hl-delta-up', text: `▲ +${currentVal} vs. mes anterior` };
+    }
+    const pct = Math.round((diff / prevVal) * 100);
+    if (diff > 0) return { direction: 'up', cls: 'hl-delta-up', text: `▲ +${pct}% (+${diff}) vs. mes anterior` };
+    if (diff < 0) return { direction: 'down', cls: 'hl-delta-down', text: `▼ ${pct}% (${diff}) vs. mes anterior` };
+    return { direction: 'flat', cls: 'hl-delta-flat', text: 'Sin cambio vs. mes anterior' };
+}
+
+function computeMonthlyHighlightsData(monthKey) {
+    const mergedByShiftId = buildMergedShiftReportsIndex();
+    const current = computeSingleMonthMetrics(monthKey, mergedByShiftId);
+    const prevMonthKey = getPreviousMonthKey(monthKey);
+    const previous = computeSingleMonthMetrics(prevMonthKey, mergedByShiftId);
+
+    const trendKeys = getLastNMonthKeys(monthKey, 6);
+    const trend6m = trendKeys.map(ym => {
+        const m = ym === monthKey ? current : (ym === prevMonthKey ? previous : computeSingleMonthMetrics(ym, mergedByShiftId));
+        return {
+            ym,
+            shortLabel: formatShortMonthSpanish(ym),
+            label: formatMonthYearSpanish(ym),
+            interactions: m.totalInteractions,
+            completedShifts: m.completedShifts
+        };
+    });
+
+    const deltas = {
+        interactions: buildDeltaDescriptor(current.totalInteractions, previous.totalInteractions, false),
+        completedShifts: buildDeltaDescriptor(current.completedShifts, previous.completedShifts, false),
+        reportCompletionRate: buildDeltaDescriptor(current.reportCompletionRate, previous.reportCompletionRate, true),
+        experiencesCount: buildDeltaDescriptor(current.experiencesCount, previous.experiencesCount, false)
+    };
+
+    return {
+        monthKey,
+        monthLabel: formatMonthYearSpanish(monthKey),
+        prevMonthKey,
+        prevMonthLabel: formatMonthYearSpanish(prevMonthKey),
+        current,
+        previous,
+        deltas,
+        trend6m
+    };
+}
+
+function buildHighlightsTrendSvg(trend6m, activeMonthKey, options = {}) {
+    const interactive = Boolean(options.interactive);
+    const editorial = Boolean(options.editorial);
+    const svgWidth = 640;
+    const svgHeight = editorial ? 178 : 205;
+    const padLeft = 24;
+    const padRight = 24;
+    const padTop = 28;
+    const padBottom = editorial ? 38 : 46;
+    const chartH = svgHeight - padTop - padBottom;
+    const chartW = svgWidth - padLeft - padRight;
+
+    const maxVal = Math.max(10, ...trend6m.map(item => Number(item.interactions) || 0));
+    const gridColor = editorial ? '#E5DFD5' : '#e2e8f0';
+    const activeFill = editorial ? '#1E3A5F' : '#2c5282';
+    const inactiveFill = editorial ? '#C7BBA8' : '#8aa3c7';
+    const zeroFill = editorial ? '#EAE4DA' : '#e2e8f0';
+    const activeText = editorial ? '#1C1917' : '#1e293b';
+    const mutedText = editorial ? '#78716C' : '#64748b';
+
+    let gridSvg = '';
+    [0, 0.5, 1].forEach(step => {
+        const y = Math.round(padTop + chartH * (1 - step));
+        gridSvg += `<line x1="${padLeft}" y1="${y}" x2="${svgWidth - padRight}" y2="${y}" stroke="${gridColor}" stroke-width="1" />`;
+    });
+
+    const slotW = chartW / Math.max(1, trend6m.length);
+    const barW = Math.min(52, Math.max(26, Math.floor(slotW * 0.46)));
+
+    let barsSvg = '';
+    trend6m.forEach((item, idx) => {
+        const val = Number(item.interactions) || 0;
+        const shifts = Number(item.completedShifts) || 0;
+        const isActive = item.ym === activeMonthKey;
+        const barH = val > 0 ? Math.max(6, Math.round((val / maxVal) * chartH)) : 2;
+        const cx = padLeft + slotW * idx + slotW / 2;
+        const x = Math.round(cx - barW / 2);
+        const y = Math.round(padTop + chartH - barH);
+        const fill = isActive ? activeFill : (val > 0 ? inactiveFill : zeroFill);
+        const clickAttr = interactive ? `class="hl-chart-bar-group" onclick="handleHighlightsMonthChange('${item.ym}')"` : '';
+
+        barsSvg += `
+            <g ${clickAttr}>
+                <title>${escapeHtmlForHighlights(item.label)}: ${val} interacciones · ${shifts} turnos completados</title>
+                <rect x="${x}" y="${y}" width="${barW}" height="${barH}" rx="4" fill="${fill}" />
+                <text x="${cx}" y="${Math.max(14, y - 8)}" text-anchor="middle" fill="${isActive ? activeText : mutedText}" font-size="12.5" font-weight="${isActive ? '700' : '600'}" style="font-variant-numeric: tabular-nums;">${val}</text>
+                <text x="${cx}" y="${padTop + chartH + 19}" text-anchor="middle" fill="${isActive ? activeText : mutedText}" font-size="11.5" font-weight="${isActive ? '700' : '500'}">${escapeHtmlForHighlights(item.shortLabel)}</text>
+                ${editorial ? '' : `<text x="${cx}" y="${padTop + chartH + 35}" text-anchor="middle" fill="#94a3b8" font-size="10.5" style="font-variant-numeric: tabular-nums;">${shifts} ${shifts === 1 ? 'turno' : 'turnos'}</text>`}
+            </g>
+        `;
+    });
+
+    return `
+        <svg viewBox="0 0 ${svgWidth} ${svgHeight}" width="100%" height="auto" role="img" aria-label="Tendencia de interacciones de los últimos 6 meses" style="display: block; max-height: ${editorial ? '195px' : '230px'};">
+            ${gridSvg}
+            ${barsSvg}
+        </svg>
+    `;
+}
+
+function getSelectedHighlightsMonth() {
+    if (currentReportsSubView === 'admin_report') {
+        return document.getElementById('hl-admin-month-select')?.value || document.getElementById('hl-month-select')?.value || '';
+    }
+    return document.getElementById('hl-month-select')?.value || document.getElementById('hl-admin-month-select')?.value || '';
+}
+
+function syncMonthSelectorsTo(ym) {
+    if (!ym) return;
+    ['hl-month-select', 'hl-admin-month-select'].forEach(selId => {
+        const el = document.getElementById(selId);
+        if (!el) return;
+        if (!Array.from(el.options).some(o => o.value === ym)) {
+            const opt = document.createElement('option');
+            opt.value = ym;
+            const rec = monthlyHighlightsCache.months && monthlyHighlightsCache.months[ym];
+            opt.textContent = formatMonthYearSpanish(ym) + (selId === 'hl-month-select' && rec && rec.published ? ' (Publicado)' : '');
+            el.appendChild(opt);
+        }
+        el.value = ym;
+    });
+}
+
+function switchReportsSubView(view) {
+    if (view === 'highlights') view = 'newsletter';
+    currentReportsSubView = (view === 'admin_report' || view === 'newsletter') ? view : 'list';
+
+    const listBtn = document.getElementById('btn-rep-view-list');
+    const adminBtn = document.getElementById('btn-rep-view-admin');
+    const nlBtn = document.getElementById('btn-rep-view-newsletter');
+    const listView = document.getElementById('reports-subview-list');
+    const adminView = document.getElementById('reports-subview-admin');
+    const nlView = document.getElementById('reports-subview-newsletter');
+
+    if (listBtn) listBtn.classList.toggle('active', currentReportsSubView === 'list');
+    if (adminBtn) adminBtn.classList.toggle('active', currentReportsSubView === 'admin_report');
+    if (nlBtn) nlBtn.classList.toggle('active', currentReportsSubView === 'newsletter');
+
+    if (listView) listView.style.display = currentReportsSubView === 'list' ? 'block' : 'none';
+    if (adminView) adminView.style.display = currentReportsSubView === 'admin_report' ? 'block' : 'none';
+    if (nlView) nlView.style.display = currentReportsSubView === 'newsletter' ? 'block' : 'none';
+
+    const repMonthVal = (document.getElementById('rep-month-filter')?.value || '').trim();
+    if (repMonthVal && currentReportsSubView !== 'list') {
+        syncMonthSelectorsTo(repMonthVal);
+    }
+
+    if (currentReportsSubView === 'admin_report') {
+        renderAdminMonthlyReport();
+    } else if (currentReportsSubView === 'newsletter') {
+        renderMonthlyHighlightsStudio();
+    } else {
+        renderShiftReports();
+    }
+}
+
+function handleAdminReportsMonthChange(ym) {
+    renderShiftReports();
+    if (ym) syncMonthSelectorsTo(ym);
+}
+
+function handleHighlightsMonthChange(ym) {
+    editingNewsletterExperienceKey = null;
+    syncMonthSelectorsTo(ym);
+    if (currentReportsSubView === 'admin_report') {
+        renderAdminMonthlyReport();
+    } else if (currentReportsSubView === 'newsletter') {
+        renderMonthlyHighlightsStudio();
+    }
+}
+
+function jumpToStarCommentsForMonth(monthKey) {
+    const repMonth = document.getElementById('rep-month-filter');
+    const repStatus = document.getElementById('rep-status-filter');
+    if (repMonth && monthKey && Array.from(repMonth.options).some(o => o.value === monthKey)) {
+        repMonth.value = monthKey;
+    }
+    if (repStatus) {
+        repStatus.value = 'comments';
+    }
+    switchReportsSubView('list');
+}
+
+// ==========================================
+// SUBVIEW 2: INTERNAL ADMIN OPERATIONAL REPORT (ADMINS ONLY)
+// ==========================================
+function renderAdminMonthlyReport() {
+    const container = document.getElementById('hl-admin-report-content');
+    const monthKey = getSelectedHighlightsMonth();
+    if (!container) return;
+
+    if (!monthKey) {
+        container.innerHTML = '<div class="hl-section" style="text-align:center; color:#64748b;">Aún no hay turnos registrados para generar el informe operativo.</div>';
+        return;
+    }
+
+    const data = computeMonthlyHighlightsData(monthKey);
+    const cur = data.current;
+    const trendSvg = buildHighlightsTrendSvg(data.trend6m, monthKey, { interactive: true, editorial: false });
+
+    const locRowsHtml = cur.locationBreakdown.length > 0
+        ? cur.locationBreakdown.map(loc => `
+            <tr>
+                <td style="font-weight: 600;">${escapeHtmlForHighlights(loc.location)}</td>
+                <td class="num">${loc.completedShifts}</td>
+                <td class="num" style="color: ${loc.cancelledShifts > 0 ? '#b91c1c' : '#64748b'};">${loc.cancelledShifts}</td>
+                <td class="num" style="color: ${loc.pendingShifts > 0 ? '#b45309' : '#64748b'}; font-weight: ${loc.pendingShifts > 0 ? '600' : '400'};">${loc.pendingShifts}</td>
+                <td class="num" style="font-weight: 700; color: #1e293b;">${loc.interactions}</td>
+                <td class="num">${loc.avgInteractions.toFixed(1)}</td>
+                <td class="num">${loc.commentsCount}</td>
+            </tr>
+        `).join('')
+        : `<tr><td colspan="7" style="text-align: center; color: #64748b; padding: 18px;">Sin actividad registrada en ${escapeHtmlForHighlights(data.monthLabel)}.</td></tr>`;
+
+    const pendingHtml = cur.pendingShiftItems.length > 0
+        ? `
+            <div style="display: flex; flex-direction: column; gap: 8px; max-height: 260px; overflow-y: auto;">
+                ${cur.pendingShiftItems.map(item => `
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; font-size: 0.88em;">
+                        <div>
+                            <strong style="color: #1e293b;">${escapeHtmlForHighlights(item.dateLabel)}</strong> · <span style="color: #475569; font-variant-numeric: tabular-nums;">${escapeHtmlForHighlights(item.time)}</span> · <strong style="color: #2c5282;">${escapeHtmlForHighlights(item.location)}</strong>
+                        </div>
+                        <div style="color: #64748b; font-size: 0.92em;">Asignados: ${escapeHtmlForHighlights(item.participantsText)}</div>
+                    </div>
+                `).join('')}
+            </div>
+        `
+        : `<p style="margin: 0; font-size: 0.88em; color: #15803d; font-weight: 500;">Todos los turnos finalizados de ${escapeHtmlForHighlights(data.monthLabel)} cuentan con informe.</p>`;
+
+    container.innerHTML = `
+        <div class="hl-kpi-grid">
+            <div class="hl-kpi-card">
+                <div class="hl-kpi-label">Interacciones Totales</div>
+                <div class="hl-kpi-value">${cur.totalInteractions}</div>
+                <div class="hl-kpi-delta ${data.deltas.interactions.cls}">${escapeHtmlForHighlights(data.deltas.interactions.text)}</div>
+            </div>
+            <div class="hl-kpi-card">
+                <div class="hl-kpi-label">Turnos Completados</div>
+                <div class="hl-kpi-value">${cur.completedShifts}</div>
+                <div class="hl-kpi-delta ${data.deltas.completedShifts.cls}">${escapeHtmlForHighlights(data.deltas.completedShifts.text)}</div>
+            </div>
+            <div class="hl-kpi-card">
+                <div class="hl-kpi-label">Tasa de Informes</div>
+                <div class="hl-kpi-value">${cur.reportCompletionRate}%</div>
+                <div class="hl-kpi-delta ${data.deltas.reportCompletionRate.cls}">${escapeHtmlForHighlights(data.deltas.reportCompletionRate.text)}</div>
+            </div>
+            <div class="hl-kpi-card">
+                <div class="hl-kpi-label">Sin Informe / Cancelados</div>
+                <div class="hl-kpi-value">${cur.pendingShiftsCount} <span style="font-size: 0.55em; color: #64748b; font-weight: 600;">/ ${cur.cancelledShifts}</span></div>
+                <div class="hl-kpi-delta hl-delta-flat">Prom. ${cur.avgInteractionsPerShift.toFixed(1)} interacc. por turno</div>
+            </div>
+        </div>
+
+        <div style="font-size: 0.84em; color: #64748b; margin: -6px 0 18px 2px; font-variant-numeric: tabular-nums;">
+            Operación interna de ${escapeHtmlForHighlights(data.monthLabel)}: <strong style="color: #334155;">${cur.activePublishersCount}</strong> publicadores activos &nbsp;·&nbsp; <strong style="color: #334155;">${cur.reportedFinishedShifts} de ${cur.finishedShiftsWithParticipants}</strong> turnos finalizados informados &nbsp;·&nbsp; <strong style="color: #334155;">${cur.experiencesCount}</strong> comentarios recibidos
+        </div>
+
+        <div class="hl-section">
+            <div class="hl-section-head">
+                <div>
+                    <h4 class="hl-section-title">Tendencia Operativa de 6 Meses (Interacciones)</h4>
+                    <div style="font-size: 0.8em; color: #64748b; margin-top: 2px;">Haz clic en cualquier barra para inspeccionar ese mes.</div>
+                </div>
+                <span style="font-size: 0.8em; color: #64748b; font-variant-numeric: tabular-nums;">Comparado con ${escapeHtmlForHighlights(data.prevMonthLabel)}</span>
+            </div>
+            ${trendSvg}
+        </div>
+
+        <div class="hl-section">
+            <div class="hl-section-head">
+                <div>
+                    <h4 class="hl-section-title">Desglose por Ubicación</h4>
+                    <div style="font-size: 0.8em; color: #64748b; margin-top: 2px;">Rendimiento y cobertura de turnos por punto de predicación en ${escapeHtmlForHighlights(data.monthLabel)}.</div>
+                </div>
+            </div>
+            <div class="admin-ops-table-wrap">
+                <table class="admin-ops-table">
+                    <thead>
+                        <tr>
+                            <th>Ubicación</th>
+                            <th class="num">Completados</th>
+                            <th class="num">Cancelados</th>
+                            <th class="num">Sin Informe</th>
+                            <th class="num">Interacciones</th>
+                            <th class="num">Prom. / Turno</th>
+                            <th class="num">Comentarios</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${locRowsHtml}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="hl-section">
+            <div class="hl-section-head">
+                <div>
+                    <h4 class="hl-section-title">Seguimiento: Turnos Finalizados sin Informe (${cur.pendingShiftsCount})</h4>
+                    <div style="font-size: 0.8em; color: #64748b; margin-top: 2px;">Turnos con publicadores asignados cuya fecha ya pasó y aún no registran informe.</div>
+                </div>
+                <button type="button" onclick="switchReportsSubView('newsletter')" class="btn-action" style="background: #FBF9F5; color: #1E3A5F; border: 1px solid #D8CFC2; padding: 6px 12px; font-size: 0.82em;">
+                    <span class="material-symbols-outlined" style="font-size: 16px;">newspaper</span> Ir al Boletín Participantes
+                </button>
+            </div>
+            ${pendingHtml}
+        </div>
+    `;
+}
+
+function printAdminReportPdf() {
+    const monthKey = getSelectedHighlightsMonth();
+    if (!monthKey) return;
+    const sheet = document.getElementById('highlights-print-sheet');
+    if (!sheet) return;
+
+    const data = computeMonthlyHighlightsData(monthKey);
+    const cur = data.current;
+    const trendSvg = buildHighlightsTrendSvg(data.trend6m, monthKey, { interactive: false, editorial: false });
+
+    const locRows = cur.locationBreakdown.map(loc => `
+        <tr>
+            <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-weight: 600;">${escapeHtmlForHighlights(loc.location)}</td>
+            <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; text-align: right;">${loc.completedShifts}</td>
+            <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; text-align: right;">${loc.cancelledShifts}</td>
+            <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; text-align: right;">${loc.pendingShifts}</td>
+            <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; text-align: right; font-weight: 700;">${loc.interactions}</td>
+            <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; text-align: right;">${loc.avgInteractions.toFixed(1)}</td>
+        </tr>
+    `).join('');
+
+    sheet.innerHTML = `
+        <div style="font-family: 'Plus Jakarta Sans', 'Segoe UI', Arial, sans-serif; color: #1e293b; max-width: 780px; margin: 0 auto;">
+            <div style="border-bottom: 2px solid #2c5282; padding-bottom: 12px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: flex-end;">
+                <div>
+                    <div style="font-size: 11px; font-weight: 700; color: #5d7aa9; letter-spacing: 0.6px; text-transform: uppercase;">PPAM Encarnación · Informe Operativo Interno (Solo Administradores)</div>
+                    <h1 style="margin: 4px 0 0 0; font-size: 24px; color: #1e293b;">${escapeHtmlForHighlights(data.monthLabel)}</h1>
+                </div>
+                <div style="text-align: right; font-size: 11.5px; color: #64748b; font-variant-numeric: tabular-nums;">
+                    ${cur.activePublishersCount} publicadores activos<br>
+                    Comparado con ${escapeHtmlForHighlights(data.prevMonthLabel)}
+                </div>
+            </div>
+
+            <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 16px;">
+                <div style="border: 1px solid #dce4ee; border-radius: 8px; padding: 10px 12px;">
+                    <div style="font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase;">Interacciones</div>
+                    <div style="font-size: 22px; font-weight: 700; margin: 3px 0; font-variant-numeric: tabular-nums;">${cur.totalInteractions}</div>
+                    <div style="font-size: 10.5px; color: #475569;">${escapeHtmlForHighlights(data.deltas.interactions.text)}</div>
+                </div>
+                <div style="border: 1px solid #dce4ee; border-radius: 8px; padding: 10px 12px;">
+                    <div style="font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase;">Turnos Completados</div>
+                    <div style="font-size: 22px; font-weight: 700; margin: 3px 0; font-variant-numeric: tabular-nums;">${cur.completedShifts}</div>
+                    <div style="font-size: 10.5px; color: #475569;">${escapeHtmlForHighlights(data.deltas.completedShifts.text)}</div>
+                </div>
+                <div style="border: 1px solid #dce4ee; border-radius: 8px; padding: 10px 12px;">
+                    <div style="font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase;">Tasa de Informes</div>
+                    <div style="font-size: 22px; font-weight: 700; margin: 3px 0; font-variant-numeric: tabular-nums;">${cur.reportCompletionRate}%</div>
+                    <div style="font-size: 10.5px; color: #475569;">${cur.reportedFinishedShifts} / ${cur.finishedShiftsWithParticipants} turnos</div>
+                </div>
+                <div style="border: 1px solid #dce4ee; border-radius: 8px; padding: 10px 12px;">
+                    <div style="font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase;">Sin Informe / Cancel.</div>
+                    <div style="font-size: 22px; font-weight: 700; margin: 3px 0; font-variant-numeric: tabular-nums;">${cur.pendingShiftsCount} / ${cur.cancelledShifts}</div>
+                    <div style="font-size: 10.5px; color: #475569;">Prom. ${cur.avgInteractionsPerShift.toFixed(1)} int./turno</div>
+                </div>
+            </div>
+
+            <div style="border: 1px solid #dce4ee; border-radius: 8px; padding: 12px 14px; margin-bottom: 16px;">
+                <div style="font-size: 12px; font-weight: 700; color: #1e293b; margin-bottom: 6px;">Tendencia de 6 Meses (Interacciones)</div>
+                ${trendSvg}
+            </div>
+
+            <div style="margin-bottom: 16px;">
+                <div style="font-size: 12.5px; font-weight: 700; color: #1e293b; margin-bottom: 8px;">Desglose por Ubicación</div>
+                <table style="width: 100%; border-collapse: collapse; font-size: 12px; border: 1px solid #dce4ee; font-variant-numeric: tabular-nums;">
+                    <thead>
+                        <tr style="background: #f8fafc;">
+                            <th style="padding: 8px 10px; text-align: left; border-bottom: 1px solid #cbd5e1;">Ubicación</th>
+                            <th style="padding: 8px 10px; text-align: right; border-bottom: 1px solid #cbd5e1;">Complet.</th>
+                            <th style="padding: 8px 10px; text-align: right; border-bottom: 1px solid #cbd5e1;">Cancel.</th>
+                            <th style="padding: 8px 10px; text-align: right; border-bottom: 1px solid #cbd5e1;">Sin Inf.</th>
+                            <th style="padding: 8px 10px; text-align: right; border-bottom: 1px solid #cbd5e1;">Interacc.</th>
+                            <th style="padding: 8px 10px; text-align: right; border-bottom: 1px solid #cbd5e1;">Prom.</th>
+                        </tr>
+                    </thead>
+                    <tbody>${locRows || '<tr><td colspan="6" style="padding: 12px; text-align: center; color: #64748b;">Sin datos</td></tr>'}</tbody>
+                </table>
+            </div>
+        </div>
+    `;
+
+    triggerPrintHighlightsSheet();
+}
+
+// ==========================================
+// SUBVIEW 3: PARTICIPANT EDITORIAL NEWSLETTER STUDIO
+// ==========================================
+async function persistMonthlyHighlightsDoc() {
+    const nowIso = new Date().toISOString();
+    monthlyHighlightsCache.updatedAt = nowIso;
+    await db.collection('settings').doc('monthly_highlights').set({
+        months: monthlyHighlightsCache.months || {},
+        updatedAt: nowIso
+    }, { merge: true });
+
+    if (typeof window.refreshPublisherMonthlyHighlights === 'function') {
+        window.refreshPublisherMonthlyHighlights(monthlyHighlightsCache);
+    }
+}
+
+async function toggleStarShiftReport(shiftId, pubId, monthKey) {
+    if (!shiftId || !pubId || !monthKey) return;
+    const key = getStarKey(shiftId, pubId);
+    const rec = getHighlightsMonthRecord(monthKey);
+    const featured = getEffectiveFeaturedKeys(rec);
+    const idx = rec.starredKeys.indexOf(key);
+    let added = false;
+
+    if (idx >= 0) {
+        rec.starredKeys.splice(idx, 1);
+        rec.featuredKeys = featured.filter(k => k !== key);
+        if (editingNewsletterExperienceKey === key) editingNewsletterExperienceKey = null;
+    } else {
+        rec.starredKeys.push(key);
+        if (featured.length === 0) {
+            rec.featuredKeys = [key];
+        } else {
+            rec.featuredKeys = featured;
+        }
+        added = true;
+    }
+
+    monthlyHighlightsCache.months[monthKey] = rec;
+    renderShiftReports();
+    if (currentReportsSubView === 'newsletter') {
+        renderMonthlyHighlightsStudio();
+    }
+
+    try {
+        await persistMonthlyHighlightsDoc();
+        showToast(added ? 'Experiencia añadida al Boletín Mensual.' : 'Experiencia quitada del Boletín.');
+    } catch (e) {
+        console.error("Error saving starred experience:", e);
+        showToast("Error al guardar experiencia en el boletín: " + e.message, "error");
+    }
+}
+
+async function removeNewsletterExperience(monthKey, starKey) {
+    if (!monthKey || !starKey) return;
+    const rec = getHighlightsMonthRecord(monthKey);
+    const featured = getEffectiveFeaturedKeys(rec);
+    rec.starredKeys = rec.starredKeys.filter(k => k !== starKey);
+    rec.featuredKeys = featured.filter(k => k !== starKey);
+    if (rec.customExperiences && rec.customExperiences[starKey]) {
+        delete rec.customExperiences[starKey];
+    }
+    if (editingNewsletterExperienceKey === starKey) editingNewsletterExperienceKey = null;
+
+    monthlyHighlightsCache.months[monthKey] = rec;
+    renderShiftReports();
+    if (currentReportsSubView === 'newsletter') {
+        renderMonthlyHighlightsStudio();
+    }
+
+    try {
+        await persistMonthlyHighlightsDoc();
+        showToast('Experiencia quitada del Boletín.');
+    } catch (e) {
+        console.error("Error removing experience:", e);
+        showToast("Error al quitar experiencia: " + e.message, "error");
+    }
+}
+
+async function addCustomNewsletterExperience(monthKey) {
+    if (!monthKey) return;
+    const rec = getHighlightsMonthRecord(monthKey);
+    const featured = getEffectiveFeaturedKeys(rec);
+    const customKey = `custom_${Date.now()}`;
+    rec.customExperiences[customKey] = {
+        title: '',
+        comments: 'Escribe aquí la experiencia que deseas compartir en el boletín...',
+        location: 'Encarnación',
+        dateLabel: formatMonthYearSpanish(monthKey),
+        publisherName: 'Publicador PPAM'
+    };
+    rec.starredKeys.push(customKey);
+    rec.featuredKeys = featured.length === 0 ? [customKey] : featured;
+    monthlyHighlightsCache.months[monthKey] = rec;
+    editingNewsletterExperienceKey = customKey;
+    renderMonthlyHighlightsStudio();
+
+    try {
+        await persistMonthlyHighlightsDoc();
+    } catch (e) {
+        console.error("Error adding custom experience:", e);
+        showToast("Error al añadir experiencia manual: " + e.message, "error");
+    }
+}
+
+async function toggleFeaturedNewsletterExperience(monthKey, starKey) {
+    if (!monthKey || !starKey) return;
+    const rec = getHighlightsMonthRecord(monthKey);
+    const featured = getEffectiveFeaturedKeys(rec);
+    const idx = featured.indexOf(starKey);
+    let nowFeatured = false;
+    if (idx >= 0) {
+        featured.splice(idx, 1);
+    } else {
+        featured.push(starKey);
+        nowFeatured = true;
+    }
+    rec.featuredKeys = featured;
+    monthlyHighlightsCache.months[monthKey] = rec;
+    renderMonthlyHighlightsStudio();
+
+    try {
+        await persistMonthlyHighlightsDoc();
+        showToast(nowFeatured ? 'Experiencia marcada como destacada en el diseño del boletín.' : 'Experiencia cambiada a tarjeta estándar en el boletín.');
+    } catch (e) {
+        console.error("Error toggling featured experience:", e);
+        showToast("Error al actualizar estilo de experiencia: " + e.message, "error");
+    }
+}
+
+function toggleEditNewsletterExperience(starKey) {
+    editingNewsletterExperienceKey = (editingNewsletterExperienceKey === starKey) ? null : starKey;
+    renderMonthlyHighlightsStudio();
+}
+
+async function saveEditedNewsletterExperience(monthKey, starKey) {
+    if (!monthKey || !starKey) return;
+    const titleEl = document.getElementById(`nl-edit-title-${starKey}`);
+    const textEl = document.getElementById(`nl-edit-text-${starKey}`);
+    const locationEl = document.getElementById(`nl-edit-location-${starKey}`);
+    const dateEl = document.getElementById(`nl-edit-date-${starKey}`);
+    const authorEl = document.getElementById(`nl-edit-author-${starKey}`);
+
+    const editedText = textEl ? textEl.value.trim() : '';
+    if (!editedText) {
+        showToast("El texto de la experiencia no puede quedar vacío.", "error");
+        return;
+    }
+
+    const editedTitle = titleEl ? titleEl.value.trim() : '';
+    const editedLocation = locationEl ? locationEl.value.trim() : '';
+    const editedDate = dateEl ? dateEl.value.trim() : '';
+    const editedAuthor = authorEl ? authorEl.value.trim() : '';
+
+    const rec = getHighlightsMonthRecord(monthKey);
+    if (rec.customExperiences && rec.customExperiences[starKey]) {
+        rec.customExperiences[starKey] = {
+            title: editedTitle,
+            comments: editedText,
+            location: editedLocation,
+            dateLabel: editedDate,
+            publisherName: editedAuthor
+        };
+    }
+
+    rec.editedExperiences[starKey] = {
+        title: editedTitle,
+        text: editedText,
+        locationOverride: editedLocation,
+        dateOverride: editedDate,
+        authorOverride: editedAuthor
+    };
+    monthlyHighlightsCache.months[monthKey] = rec;
+    editingNewsletterExperienceKey = null;
+    renderMonthlyHighlightsStudio();
+
+    try {
+        await persistMonthlyHighlightsDoc();
+        showToast("Experiencia guardada para el boletín (el informe original no se modifica).");
+    } catch (e) {
+        console.error("Error saving edited experience:", e);
+        showToast("Error al guardar la edición: " + e.message, "error");
+    }
+}
+
+async function resetEditedNewsletterExperience(monthKey, starKey) {
+    if (!monthKey || !starKey) return;
+    const rec = getHighlightsMonthRecord(monthKey);
+    if (rec.editedExperiences && rec.editedExperiences[starKey]) {
+        delete rec.editedExperiences[starKey];
+    }
+    monthlyHighlightsCache.months[monthKey] = rec;
+    editingNewsletterExperienceKey = null;
+    renderMonthlyHighlightsStudio();
+
+    try {
+        await persistMonthlyHighlightsDoc();
+        showToast("Se restauró el texto original del informe.");
+    } catch (e) {
+        console.error("Error resetting experience edit:", e);
+        showToast("Error al restaurar texto original: " + e.message, "error");
+    }
+}
+
+async function moveStarredExperience(monthKey, starKey, direction) {
+    if (!monthKey || !starKey) return;
+    const rec = getHighlightsMonthRecord(monthKey);
+    const idx = rec.starredKeys.indexOf(starKey);
+    const targetIdx = idx + direction;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= rec.starredKeys.length) return;
+
+    const swapped = rec.starredKeys[targetIdx];
+    rec.starredKeys[targetIdx] = rec.starredKeys[idx];
+    rec.starredKeys[idx] = swapped;
+    monthlyHighlightsCache.months[monthKey] = rec;
+    renderMonthlyHighlightsStudio();
+
+    try {
+        await persistMonthlyHighlightsDoc();
+    } catch (e) {
+        console.error("Error reordering experience:", e);
+        showToast("Error al reordenar experiencias: " + e.message, "error");
+    }
+}
+
+const NL_CUSTOM_TEXT_FIELD_IDS = [
+    ['mastheadLeft', 'nl-masthead-left'],
+    ['mastheadRight', 'nl-masthead-right'],
+    ['editionKicker', 'nl-edition-kicker'],
+    ['metric1Value', 'nl-metric1-val'],
+    ['metric1Label', 'nl-metric1-label'],
+    ['metric1Sub', 'nl-metric1-sub'],
+    ['metric2Value', 'nl-metric2-val'],
+    ['metric2Label', 'nl-metric2-label'],
+    ['metric2Sub', 'nl-metric2-sub'],
+    ['metric3Value', 'nl-metric3-val'],
+    ['metric3Label', 'nl-metric3-label'],
+    ['metric3Sub', 'nl-metric3-sub'],
+    ['noteSectionTitle', 'nl-note-title-input'],
+    ['featuredSectionTitle', 'nl-featured-title-input'],
+    ['moreStoriesSectionTitle', 'nl-more-stories-title-input'],
+    ['trendSectionTitle', 'nl-trend-title-input'],
+    ['trendSectionSubtitle', 'nl-trend-subtitle-input'],
+    ['footerLeft', 'nl-footer-left'],
+    ['footerRight', 'nl-footer-right']
+];
+
+function resolveNewsletterCustomFields(monthKey, data, rec, readFromDom = true) {
+    const defaults = getDefaultNewsletterFields(monthKey, data);
+    const saved = (rec && rec.customFields && typeof rec.customFields === 'object') ? rec.customFields : {};
+    const resolved = {};
+    const overridesToSave = { ...saved };
+
+    NL_CUSTOM_TEXT_FIELD_IDS.forEach(([fieldKey, domId]) => {
+        const el = readFromDom ? document.getElementById(domId) : null;
+        if (el) {
+            const val = el.value.trim();
+            const domDefault = el.getAttribute('data-default') ?? defaults[fieldKey];
+            resolved[fieldKey] = val;
+            if (val === domDefault) {
+                delete overridesToSave[fieldKey];
+            } else {
+                overridesToSave[fieldKey] = val;
+            }
+        } else if (typeof saved[fieldKey] === 'string') {
+            resolved[fieldKey] = saved[fieldKey];
+        } else {
+            resolved[fieldKey] = defaults[fieldKey];
+        }
+    });
+
+    const showMetricsEl = readFromDom ? document.getElementById('nl-show-metrics-toggle') : null;
+    resolved.showMetricsBand = showMetricsEl
+        ? Boolean(showMetricsEl.checked)
+        : (typeof saved.showMetricsBand === 'boolean' ? saved.showMetricsBand : defaults.showMetricsBand);
+    overridesToSave.showMetricsBand = resolved.showMetricsBand;
+
+    const showTrendEl = readFromDom ? document.getElementById('nl-show-trend-toggle') : null;
+    resolved.showTrendChart = showTrendEl
+        ? Boolean(showTrendEl.checked)
+        : (typeof saved.showTrendChart === 'boolean' ? saved.showTrendChart : defaults.showTrendChart);
+    overridesToSave.showTrendChart = resolved.showTrendChart;
+
+    return { resolved, overridesToSave, defaults };
+}
+
+async function resetNewsletterCustomFields(monthKey) {
+    const selectedMonth = monthKey || getSelectedHighlightsMonth();
+    if (!selectedMonth) return;
+
+    const confirmed = await showConfirm(
+        '¿Deseas restaurar los encabezados, cifras, títulos de secciones y pie de página a los valores automáticos de este mes? (Tus experiencias y nota editorial se mantendrán).',
+        'Restaurar Valores Automáticos',
+        '#1E3A5F'
+    );
+    if (!confirmed) return;
+
+    const rec = getHighlightsMonthRecord(selectedMonth);
+    rec.customFields = {};
+    rec.newsletterHeadline = '';
+    rec.newsletterSubtitle = '';
+    monthlyHighlightsCache.months[selectedMonth] = rec;
+    renderMonthlyHighlightsStudio();
+
+    try {
+        await persistMonthlyHighlightsDoc();
+        showToast('Textos y cifras restaurados a valores automáticos.');
+    } catch (e) {
+        console.error("Error resetting custom fields:", e);
+        showToast("Error al restaurar: " + e.message, "error");
+    }
+}
+
+async function saveMonthlyHighlightsDraft(monthKey, silent = false) {
+    const selectedMonth = monthKey || getSelectedHighlightsMonth();
+    if (!selectedMonth) return;
+
+    const data = computeMonthlyHighlightsData(selectedMonth);
+    const headlineEl = document.getElementById('nl-headline-input');
+    const subtitleEl = document.getElementById('nl-subtitle-input');
+    const noteEl = document.getElementById('hl-admin-note');
+    const anonEl = document.getElementById('hl-anon-toggle');
+    const rec = getHighlightsMonthRecord(selectedMonth);
+
+    if (headlineEl) rec.newsletterHeadline = headlineEl.value.trim();
+    if (subtitleEl) rec.newsletterSubtitle = subtitleEl.value.trim();
+    if (noteEl) rec.adminNote = noteEl.value.trim();
+    if (anonEl) rec.anonymousQuotes = Boolean(anonEl.checked);
+
+    const { overridesToSave } = resolveNewsletterCustomFields(selectedMonth, data, rec, true);
+    rec.customFields = overridesToSave;
+    monthlyHighlightsCache.months[selectedMonth] = rec;
+
+    try {
+        await persistMonthlyHighlightsDoc();
+        if (!silent) showToast("Borrador del Boletín Mensual guardado.");
+    } catch (e) {
+        console.error("Error saving newsletter draft:", e);
+        showToast("Error al guardar borrador: " + e.message, "error");
+    }
+}
+
+async function handleHighlightsAnonToggleChange() {
+    const selectedMonth = getSelectedHighlightsMonth();
+    if (!selectedMonth) return;
+    await saveMonthlyHighlightsDraft(selectedMonth, true);
+    renderMonthlyHighlightsStudio();
+}
+
+function updateLiveNewsletterPreview() {
+    const monthKey = getSelectedHighlightsMonth();
+    const previewEl = document.getElementById('nl-live-preview-container');
+    if (!monthKey || !previewEl) return;
+    const snap = buildHighlightsSnapshotForMonth(monthKey, true);
+    previewEl.innerHTML = buildParticipantNewsletterHtml(snap);
+}
+
+function getOrderedStarredEntriesForMonth(monthKey, commentEntries, rec) {
+    const byKey = {};
+    commentEntries.forEach(c => { byKey[c.starKey] = c; });
+    const customMap = (rec && rec.customExperiences && typeof rec.customExperiences === 'object') ? rec.customExperiences : {};
+    Object.keys(customMap).forEach(k => {
+        const ce = customMap[k];
+        byKey[k] = {
+            starKey: k,
+            isCustom: true,
+            shiftId: '',
+            publisherId: '',
+            publisherName: ce.publisherName || 'Publicador PPAM',
+            date: '',
+            dateLabel: ce.dateLabel || formatMonthYearSpanish(monthKey),
+            time: '',
+            location: ce.location || '',
+            interactions: 0,
+            comments: ce.comments || ''
+        };
+    });
+
+    const ordered = [];
+    rec.starredKeys.forEach(k => {
+        if (byKey[k]) ordered.push(byKey[k]);
+    });
+    return ordered;
+}
+
+function resolveNewsletterExperience(entry, rec, featuredKeysSet) {
+    const edit = (rec.editedExperiences && rec.editedExperiences[entry.starKey]) || null;
+    const displayText = (edit && edit.text && edit.text.trim()) ? edit.text.trim() : entry.comments;
+    const displayTitle = (edit && edit.title && edit.title.trim()) ? edit.title.trim() : (entry.isCustom && rec.customExperiences[entry.starKey]?.title ? rec.customExperiences[entry.starKey].title : '');
+    const displayLocation = (edit && typeof edit.locationOverride === 'string' && edit.locationOverride.trim() !== '')
+        ? edit.locationOverride.trim()
+        : (entry.location || '');
+    const displayDateLabel = (edit && typeof edit.dateOverride === 'string' && edit.dateOverride.trim() !== '')
+        ? edit.dateOverride.trim()
+        : (entry.dateLabel || '');
+
+    let authorLabel = rec.anonymousQuotes ? 'Publicador PPAM' : (entry.publisherName || '');
+    if (edit && edit.authorOverride && edit.authorOverride.trim()) {
+        authorLabel = rec.anonymousQuotes ? 'Publicador PPAM' : edit.authorOverride.trim();
+    }
+
+    const isEdited = !entry.isCustom && Boolean(edit && (
+        edit.title ||
+        (edit.text && edit.text !== entry.comments) ||
+        edit.authorOverride ||
+        (edit.locationOverride && edit.locationOverride !== entry.location) ||
+        (edit.dateOverride && edit.dateOverride !== entry.dateLabel)
+    ));
+    const isFeatured = featuredKeysSet ? featuredKeysSet.has(entry.starKey) : false;
+
+    return {
+        starKey: entry.starKey,
+        isCustom: Boolean(entry.isCustom),
+        title: displayTitle,
+        comments: displayText,
+        originalComments: entry.comments,
+        location: displayLocation,
+        originalLocation: entry.location || '',
+        date: entry.date,
+        dateLabel: displayDateLabel,
+        originalDateLabel: entry.dateLabel || '',
+        time: entry.time,
+        authorLabel,
+        authorOverride: (edit && edit.authorOverride) || '',
+        locationOverride: (edit && edit.locationOverride) || '',
+        dateOverride: (edit && edit.dateOverride) || '',
+        isEdited,
+        isFeatured
+    };
+}
+
+function buildHighlightsSnapshotForMonth(monthKey, readFromDom = true) {
+    const data = computeMonthlyHighlightsData(monthKey);
+    const rec = getHighlightsMonthRecord(monthKey);
+    const headlineEl = readFromDom ? document.getElementById('nl-headline-input') : null;
+    const subtitleEl = readFromDom ? document.getElementById('nl-subtitle-input') : null;
+    const noteEl = readFromDom ? document.getElementById('hl-admin-note') : null;
+    const anonEl = readFromDom ? document.getElementById('hl-anon-toggle') : null;
+
+    const newsletterHeadline = headlineEl
+        ? headlineEl.value.trim()
+        : (rec.newsletterHeadline || getDefaultNewsletterHeadline(monthKey));
+    const newsletterSubtitle = subtitleEl
+        ? subtitleEl.value.trim()
+        : (rec.newsletterSubtitle || getDefaultNewsletterSubtitle());
+    const adminNote = noteEl ? noteEl.value.trim() : rec.adminNote;
+    const anonymousQuotes = anonEl ? Boolean(anonEl.checked) : rec.anonymousQuotes;
+    const effectiveRec = { ...rec, anonymousQuotes };
+
+    const { resolved: fields } = resolveNewsletterCustomFields(monthKey, data, effectiveRec, readFromDom);
+    const featuredKeysSet = new Set(getEffectiveFeaturedKeys(effectiveRec));
+
+    const orderedStarred = getOrderedStarredEntriesForMonth(monthKey, data.current.commentEntries, effectiveRec);
+    const featuredExperiences = orderedStarred.map(entry => {
+        const resolved = resolveNewsletterExperience(entry, effectiveRec, featuredKeysSet);
+        return {
+            starKey: resolved.starKey,
+            title: resolved.title,
+            comments: resolved.comments,
+            location: resolved.location,
+            date: resolved.date,
+            dateLabel: resolved.dateLabel,
+            time: resolved.time,
+            authorLabel: resolved.authorLabel,
+            isFeatured: resolved.isFeatured
+        };
+    });
+
+    const metrics = [
+        { value: fields.metric1Value, label: fields.metric1Label, sub: fields.metric1Sub },
+        { value: fields.metric2Value, label: fields.metric2Label, sub: fields.metric2Sub },
+        { value: fields.metric3Value, label: fields.metric3Label, sub: fields.metric3Sub }
+    ];
+
+    return {
+        monthKey,
+        monthLabel: data.monthLabel,
+        prevMonthLabel: data.prevMonthLabel,
+        mastheadLeft: fields.mastheadLeft,
+        mastheadRight: fields.mastheadRight,
+        editionKicker: fields.editionKicker,
+        newsletterHeadline,
+        newsletterSubtitle,
+        showMetricsBand: fields.showMetricsBand,
+        metrics,
+        noteSectionTitle: fields.noteSectionTitle,
+        adminNote,
+        anonymousQuotes,
+        featuredSectionTitle: fields.featuredSectionTitle,
+        moreStoriesSectionTitle: fields.moreStoriesSectionTitle,
+        showTrendChart: fields.showTrendChart,
+        trendSectionTitle: fields.trendSectionTitle,
+        trendSectionSubtitle: fields.trendSectionSubtitle,
+        footerLeft: fields.footerLeft,
+        footerRight: fields.footerRight,
+        kpis: {
+            totalInteractions: data.current.totalInteractions,
+            completedShifts: data.current.completedShifts,
+            reportCompletionRate: data.current.reportCompletionRate,
+            experiencesCount: data.current.experiencesCount,
+            activePublishersCount: data.current.activePublishersCount
+        },
+        deltas: data.deltas,
+        trend6m: data.trend6m,
+        featuredExperiences
+    };
+}
+
+function formatExperienceMetaLine(exp) {
+    const parts = [exp.location, exp.dateLabel, exp.authorLabel].filter(p => p && String(p).trim() !== '');
+    return parts.map(p => escapeHtmlForHighlights(p)).join(' &nbsp;·&nbsp; ');
+}
+
+function buildParticipantNewsletterHtml(snap) {
+    const kpis = snap.kpis || {};
+    const deltas = snap.deltas || {};
+    const expList = Array.isArray(snap.featuredExperiences) ? snap.featuredExperiences : [];
+
+    const mastheadLeft = snap.mastheadLeft !== undefined ? snap.mastheadLeft : 'PPAM Encarnación';
+    const mastheadRight = snap.mastheadRight !== undefined ? snap.mastheadRight : `Boletín Mensual · ${snap.monthLabel || ''}`;
+    const editionKicker = snap.editionKicker !== undefined ? snap.editionKicker : `Edición de ${snap.monthLabel || ''}`;
+    const headline = snap.newsletterHeadline !== undefined ? snap.newsletterHeadline : `Boletín de ${snap.monthLabel || ''}`;
+    const subtitle = snap.newsletterSubtitle !== undefined ? snap.newsletterSubtitle : getDefaultNewsletterSubtitle();
+    const noteSectionTitle = snap.noteSectionTitle !== undefined ? snap.noteSectionTitle : 'Nota del Mes';
+    const featuredSectionTitle = snap.featuredSectionTitle !== undefined ? snap.featuredSectionTitle : 'Experiencias del Mes';
+    const moreStoriesSectionTitle = snap.moreStoriesSectionTitle !== undefined ? snap.moreStoriesSectionTitle : 'Más Experiencias';
+    const trendSectionTitle = snap.trendSectionTitle !== undefined ? snap.trendSectionTitle : 'Nuestro Ritmo en los Últimos 6 Meses';
+    const trendSectionSubtitle = snap.trendSectionSubtitle !== undefined ? snap.trendSectionSubtitle : 'Interacciones por mes';
+    const footerLeft = snap.footerLeft !== undefined ? snap.footerLeft : 'PPAM Encarnación · Predicación Pública';
+    const footerRight = snap.footerRight !== undefined ? snap.footerRight : 'Gracias por su valioso apoyo este mes';
+
+    const positiveGrowthNote = (deltas.interactions && deltas.interactions.direction === 'up')
+        ? deltas.interactions.text.replace(' vs. mes anterior', ' vs. mes ant.')
+        : 'Conversaciones en el mes';
+
+    const metrics = Array.isArray(snap.metrics) && snap.metrics.length === 3
+        ? snap.metrics
+        : [
+            { value: String(Number(kpis.totalInteractions) || 0), label: 'Interacciones', sub: positiveGrowthNote },
+            { value: String(Number(kpis.completedShifts) || 0), label: 'Turnos Realizados', sub: 'Presencia constante en los puntos' },
+            { value: String(Number(kpis.activePublishersCount) || 0), label: 'Publicadores Participantes', sub: `${Number(kpis.experiencesCount) || 0} experiencias compartidas` }
+        ];
+
+    const metricsBandHtml = (snap.showMetricsBand !== false)
+        ? `
+            <section class="nl-metrics-band" aria-label="Resumen en cifras">
+                ${metrics.map(m => `
+                    <div class="nl-metric-cell">
+                        <div class="nl-metric-num">${escapeHtmlForHighlights(m.value ?? '')}</div>
+                        ${m.label ? `<div class="nl-metric-label">${escapeHtmlForHighlights(m.label)}</div>` : ''}
+                        ${m.sub ? `<div class="nl-metric-sub">${escapeHtmlForHighlights(m.sub)}</div>` : ''}
+                    </div>
+                `).join('')}
+            </section>
+        `
+        : '';
+
+    const letterHtml = snap.adminNote
+        ? `
+            <div class="nl-letter">
+                ${noteSectionTitle ? `<div class="nl-section-kicker">${escapeHtmlForHighlights(noteSectionTitle)}</div>` : ''}
+                <p class="nl-letter-body">${escapeHtmlForHighlights(snap.adminNote)}</p>
+            </div>
+        `
+        : '';
+
+    let storiesHtml = '';
+    if (expList.length > 0) {
+        const hasExplicitFlags = expList.some(e => typeof e.isFeatured === 'boolean');
+        const prominentList = hasExplicitFlags
+            ? expList.filter(e => e.isFeatured)
+            : [expList[0]];
+        const standardList = hasExplicitFlags
+            ? expList.filter(e => !e.isFeatured)
+            : expList.slice(1);
+
+        const prominentHtml = prominentList.length > 0
+            ? `
+                <div class="nl-featured-group">
+                    ${featuredSectionTitle ? `<div class="nl-section-kicker" style="text-align: center; margin-bottom: 14px;">${escapeHtmlForHighlights(featuredSectionTitle)}</div>` : ''}
+                    ${prominentList.map(exp => {
+                        const metaLine = formatExperienceMetaLine(exp);
+                        return `
+                            <div class="nl-lead-story">
+                                ${exp.title ? `<h4 class="nl-lead-title">${escapeHtmlForHighlights(exp.title)}</h4>` : ''}
+                                <p class="nl-lead-quote">“${escapeHtmlForHighlights(exp.comments)}”</p>
+                                ${metaLine ? `<div class="nl-story-meta">${metaLine}</div>` : ''}
+                            </div>
+                        `;
+                    }).join('')}
+                </div>
+            `
+            : '';
+
+        const gridHeading = prominentList.length > 0 ? moreStoriesSectionTitle : featuredSectionTitle;
+        const secondaryHtml = standardList.length > 0
+            ? `
+                <div style="margin-bottom: 10px;">
+                    ${gridHeading ? `<div class="nl-section-kicker" style="margin-bottom: 14px;">${escapeHtmlForHighlights(gridHeading)}</div>` : ''}
+                    <div class="nl-story-grid">
+                        ${standardList.map(exp => {
+                            const metaLine = formatExperienceMetaLine(exp);
+                            return `
+                                <article class="nl-story-card">
+                                    <div>
+                                        ${exp.title ? `<h5 class="nl-story-title">${escapeHtmlForHighlights(exp.title)}</h5>` : ''}
+                                        <p class="nl-story-prose">“${escapeHtmlForHighlights(exp.comments)}”</p>
+                                    </div>
+                                    ${metaLine ? `<div class="nl-story-meta">${metaLine}</div>` : ''}
+                                </article>
+                            `;
+                        }).join('')}
+                    </div>
+                </div>
+            `
+            : '';
+
+        storiesHtml = prominentHtml + secondaryHtml;
+    } else {
+        storiesHtml = `
+            <div style="text-align: center; padding: 20px 16px; color: #78716C; font-size: 0.92em; font-style: italic; margin-bottom: 24px;">
+                Aún no se han incluido experiencias en esta edición del boletín.
+            </div>
+        `;
+    }
+
+    const trendSvg = (snap.showTrendChart !== false && Array.isArray(snap.trend6m) && snap.trend6m.length > 0)
+        ? `
+            <div class="nl-trend-box">
+                ${(trendSectionTitle || trendSectionSubtitle) ? `
+                    <div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; margin-bottom: 10px;">
+                        ${trendSectionTitle ? `<div class="nl-section-kicker" style="margin: 0;">${escapeHtmlForHighlights(trendSectionTitle)}</div>` : '<span></span>'}
+                        ${trendSectionSubtitle ? `<span style="font-size: 0.78em; color: #78716C;">${escapeHtmlForHighlights(trendSectionSubtitle)}</span>` : ''}
+                    </div>
+                ` : ''}
+                ${buildHighlightsTrendSvg(snap.trend6m, snap.monthKey, { interactive: false, editorial: true })}
+            </div>
+        `
+        : '';
+
+    const mastheadHtml = (mastheadLeft || mastheadRight)
+        ? `
+            <header class="nl-masthead">
+                <span>${escapeHtmlForHighlights(mastheadLeft)}</span>
+                <span>${escapeHtmlForHighlights(mastheadRight)}</span>
+            </header>
+        `
+        : '';
+
+    const footerHtml = (footerLeft || footerRight)
+        ? `
+            <footer class="nl-colophon">
+                <span>${escapeHtmlForHighlights(footerLeft)}</span>
+                <span>${escapeHtmlForHighlights(footerRight)}</span>
+            </footer>
+        `
+        : '';
+
+    return `
+        <article class="nl-sheet">
+            ${mastheadHtml}
+
+            <div class="nl-hero">
+                ${editionKicker ? `<div class="nl-kicker">${escapeHtmlForHighlights(editionKicker)}</div>` : ''}
+                ${headline ? `<h2 class="nl-headline">${escapeHtmlForHighlights(headline)}</h2>` : ''}
+                ${subtitle ? `<p class="nl-deck">${escapeHtmlForHighlights(subtitle)}</p>` : ''}
+            </div>
+
+            ${metricsBandHtml}
+            ${letterHtml}
+            ${storiesHtml}
+            ${trendSvg}
+            ${footerHtml}
+        </article>
+    `;
+}
+
+function renderMonthlyHighlightsStudio() {
+    const container = document.getElementById('hl-studio-content');
+    const monthKey = getSelectedHighlightsMonth();
+    if (!container) return;
+
+    if (!monthKey) {
+        container.innerHTML = '<div class="hl-section" style="text-align:center; color:#64748b;">Aún no hay turnos registrados para crear un boletín mensual.</div>';
+        return;
+    }
+
+    const data = computeMonthlyHighlightsData(monthKey);
+    const rec = getHighlightsMonthRecord(monthKey);
+    const featuredKeysSet = new Set(getEffectiveFeaturedKeys(rec));
+    const { resolved: fields, defaults } = resolveNewsletterCustomFields(monthKey, data, rec, false);
+
+    // Preserve details open state across re-renders
+    const prevDetailsOpen = Boolean(document.getElementById('nl-customize-details')?.open);
+
+    // Update top toolbar status & buttons
+    const statusTextEl = document.getElementById('hl-publish-status-text');
+    const publishBtn = document.getElementById('btn-hl-publish');
+    const unpublishBtn = document.getElementById('btn-hl-unpublish');
+    if (statusTextEl) {
+        if (rec.published) {
+            const pubDateStr = rec.publishedAt ? new Date(rec.publishedAt).toLocaleDateString('es-ES', { day: '2-digit', month: 'short', year: 'numeric' }) : '';
+            statusTextEl.style.color = '#15803d';
+            statusTextEl.style.fontWeight = '600';
+            statusTextEl.textContent = pubDateStr ? `Publicado para participantes · ${pubDateStr}` : 'Publicado para participantes';
+        } else {
+            statusTextEl.style.color = '#78716C';
+            statusTextEl.style.fontWeight = '500';
+            statusTextEl.textContent = 'Borrador interno (aún no publicado)';
+        }
+    }
+    if (publishBtn) {
+        publishBtn.innerHTML = `<span class="material-symbols-outlined" style="font-size: 17px;">publish</span> ${rec.published ? 'Actualizar Boletín' : 'Publicar Boletín'}`;
+    }
+    if (unpublishBtn) {
+        unpublishBtn.style.display = rec.published ? 'inline-flex' : 'none';
+    }
+
+    const orderedStarred = getOrderedStarredEntriesForMonth(monthKey, data.current.commentEntries, rec);
+    const unstarredEntries = data.current.commentEntries.filter(c => !rec.starredKeys.includes(c.starKey));
+    const featuredCount = orderedStarred.filter(e => featuredKeysSet.has(e.starKey)).length;
+
+    const featuredEditorHtml = orderedStarred.length > 0
+        ? orderedStarred.map((entry, idx) => {
+            const resolved = resolveNewsletterExperience(entry, rec, featuredKeysSet);
+            const isEditing = editingNewsletterExperienceKey === entry.starKey;
+            const statusHint = resolved.isFeatured
+                ? `Destacado en el boletín (#${idx + 1})`
+                : `Tarjeta estándar (#${idx + 1})`;
+
+            if (isEditing) {
+                return `
+                    <div class="hl-exp-item" style="background: #ffffff; border-color: #1E3A5F;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+                            <strong style="font-size: 0.84em; color: #1E3A5F;">Editando experiencia #${idx + 1} para el boletín</strong>
+                            <span style="font-size: 0.78em; color: #64748b;">${resolved.isCustom ? 'Experiencia manual del boletín.' : 'Solo cambia en el boletín; el informe original del publicador permanece intacto.'}</span>
+                        </div>
+                        <div style="margin-top: 4px;">
+                            <label for="nl-edit-title-${entry.starKey}" style="display: block; font-size: 0.78em; font-weight: 600; color: #475569; margin-bottom: 4px;">Título breve (opcional)</label>
+                            <input type="text" id="nl-edit-title-${entry.starKey}" value="${escapeHtmlForHighlights(resolved.title)}" placeholder="Ej. Una conversación muy especial en la Costanera" class="nl-mini-input">
+                        </div>
+                        <div>
+                            <label for="nl-edit-text-${entry.starKey}" style="display: block; font-size: 0.78em; font-weight: 600; color: #475569; margin-bottom: 4px;">Texto de la experiencia</label>
+                            <textarea id="nl-edit-text-${entry.starKey}" rows="4" style="width: 100%; padding: 9px 11px; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box; font-size: 0.92em; font-family: inherit; line-height: 1.5; resize: vertical;">${escapeHtmlForHighlights(resolved.comments)}</textarea>
+                        </div>
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px;">
+                            <div>
+                                <label for="nl-edit-location-${entry.starKey}" style="display: block; font-size: 0.78em; font-weight: 600; color: #475569; margin-bottom: 4px;">Ubicación</label>
+                                <input type="text" id="nl-edit-location-${entry.starKey}" value="${escapeHtmlForHighlights(resolved.location)}" placeholder="${escapeHtmlForHighlights(resolved.originalLocation)}" class="nl-mini-input">
+                            </div>
+                            <div>
+                                <label for="nl-edit-date-${entry.starKey}" style="display: block; font-size: 0.78em; font-weight: 600; color: #475569; margin-bottom: 4px;">Fecha mostrada</label>
+                                <input type="text" id="nl-edit-date-${entry.starKey}" value="${escapeHtmlForHighlights(resolved.dateLabel)}" placeholder="${escapeHtmlForHighlights(resolved.originalDateLabel)}" class="nl-mini-input">
+                            </div>
+                            <div>
+                                <label for="nl-edit-author-${entry.starKey}" style="display: block; font-size: 0.78em; font-weight: 600; color: #475569; margin-bottom: 4px;">Firma / Publicador</label>
+                                <input type="text" id="nl-edit-author-${entry.starKey}" value="${escapeHtmlForHighlights(resolved.authorOverride || (resolved.isCustom ? resolved.authorLabel : ''))}" placeholder="${escapeHtmlForHighlights(entry.publisherName || 'Publicador PPAM')}" class="nl-mini-input">
+                            </div>
+                        </div>
+                        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px;">
+                            ${resolved.isCustom
+                                ? '<span></span>'
+                                : `<button type="button" onclick="resetEditedNewsletterExperience('${monthKey}', '${entry.starKey}')" class="btn-action" style="background: #f8fafc; color: #475569; border: 1px solid #cbd5e1; padding: 6px 11px; font-size: 0.8em;">Restaurar original</button>`
+                            }
+                            <div style="display: flex; gap: 8px;">
+                                <button type="button" onclick="toggleEditNewsletterExperience(null)" class="btn-action" style="background: #ffffff; color: #475569; border: 1px solid #cbd5e1; padding: 6px 12px; font-size: 0.82em;">
+                                    Cancelar
+                                </button>
+                                <button type="button" onclick="saveEditedNewsletterExperience('${monthKey}', '${entry.starKey}')" class="btn-action btn-primary" style="background: #1E3A5F; padding: 6px 14px; font-size: 0.82em;">
+                                    Guardar cambios
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }
+
+            const metaLine = [resolved.location, resolved.dateLabel, resolved.authorLabel].filter(Boolean).join(' · ');
+
+            return `
+                <div class="hl-exp-item" style="${resolved.isFeatured ? 'border-color: #9fb3cc; background: #fbfcfe;' : ''}">
+                    <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap;">
+                        <div style="flex: 1; min-width: 220px;">
+                            <div style="font-size: 0.76em; font-weight: 700; color: ${resolved.isFeatured ? '#1E3A5F' : '#64748b'}; margin-bottom: 4px;">
+                                ${statusHint}${resolved.isCustom ? ' · Manual' : (resolved.isEdited ? ' · Editada para el boletín' : '')}
+                            </div>
+                            ${resolved.title ? `<div style="font-weight: 700; color: #1e293b; font-size: 0.96em; margin-bottom: 4px;">${escapeHtmlForHighlights(resolved.title)}</div>` : ''}
+                            <p class="hl-exp-quote">“${escapeHtmlForHighlights(resolved.comments)}”</p>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap; flex-shrink: 0;">
+                            ${idx > 0 ? `<button type="button" onclick="moveStarredExperience('${monthKey}', '${entry.starKey}', -1)" class="btn-star-report" style="padding: 5px 7px;" title="Subir orden"><span class="material-symbols-outlined" style="font-size: 15px;">arrow_upward</span></button>` : ''}
+                            ${idx < orderedStarred.length - 1 ? `<button type="button" onclick="moveStarredExperience('${monthKey}', '${entry.starKey}', 1)" class="btn-star-report" style="padding: 5px 7px;" title="Bajar orden"><span class="material-symbols-outlined" style="font-size: 15px;">arrow_downward</span></button>` : ''}
+                            <button type="button" onclick="toggleFeaturedNewsletterExperience('${monthKey}', '${entry.starKey}')" class="btn-featured-toggle ${resolved.isFeatured ? 'active' : ''}" title="Mostrar con formato amplio y centrado en el boletín (puedes marcar varias; la palabra 'Destacado' no aparece en el documento)">
+                                <span class="material-symbols-outlined" style="font-size: 15px;${resolved.isFeatured ? " font-variation-settings: 'FILL' 1;" : ''}">auto_awesome</span> ${resolved.isFeatured ? 'Destacado' : 'Destacar'}
+                            </button>
+                            <button type="button" onclick="toggleEditNewsletterExperience('${entry.starKey}')" class="btn-star-report" title="Editar texto, título, ubicación, fecha o firma">
+                                <span class="material-symbols-outlined" style="font-size: 15px;">edit</span> Editar
+                            </button>
+                            <button type="button" onclick="removeNewsletterExperience('${monthKey}', '${entry.starKey}')" class="btn-star-report starred" title="Quitar del boletín">
+                                <span class="material-symbols-outlined" style="font-size: 15px;">close</span> Quitar
+                            </button>
+                        </div>
+                    </div>
+                    ${metaLine ? `<div class="hl-exp-meta">${escapeHtmlForHighlights(metaLine)}</div>` : ''}
+                </div>
+            `;
+        }).join('')
+        : `
+            <div style="padding: 18px; text-align: center; background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 8px; color: #64748b; font-size: 0.9em;">
+                Aún no hay experiencias seleccionadas para el boletín de <strong>${escapeHtmlForHighlights(data.monthLabel)}</strong>. Agrega comentarios desde la lista de abajo, añade una experiencia manual o márcalas desde <em>Lista de Informes</em>.
+            </div>
+        `;
+
+    const quickPickHtml = unstarredEntries.length > 0
+        ? `
+            <div style="margin-top: 16px; padding-top: 14px; border-top: 1px solid #f1f5f9;">
+                <div style="font-size: 0.82em; font-weight: 600; color: #475569; margin-bottom: 10px;">
+                    Comentarios disponibles en ${escapeHtmlForHighlights(data.monthLabel)} (${unstarredEntries.length})
+                </div>
+                <div style="display: flex; flex-direction: column; gap: 8px; max-height: 230px; overflow-y: auto; padding-right: 4px;">
+                    ${unstarredEntries.map(entry => `
+                        <div style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 14px; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;">
+                            <div style="min-width: 0; flex: 1;">
+                                <div style="font-size: 0.89em; color: #334155; line-height: 1.45;">${escapeHtmlForHighlights(entry.comments)}</div>
+                                <div style="margin-top: 4px; font-size: 0.77em; color: #64748b; font-variant-numeric: tabular-nums;">
+                                    ${escapeHtmlForHighlights(entry.location)} · ${escapeHtmlForHighlights(entry.dateLabel)} · ${escapeHtmlForHighlights(entry.publisherName)}
+                                </div>
+                            </div>
+                            <button type="button" onclick="toggleStarShiftReport('${entry.shiftId}', '${entry.publisherId}', '${monthKey}')" class="btn-star-report" style="flex-shrink: 0;">
+                                <span class="material-symbols-outlined" style="font-size: 15px;">add</span> Incluir
+                            </button>
+                        </div>
+                    `).join('')}
+                </div>
+            </div>
+        `
+        : '';
+
+    const initialHeadline = rec.newsletterHeadline || getDefaultNewsletterHeadline(monthKey);
+    const initialSubtitle = rec.newsletterSubtitle || getDefaultNewsletterSubtitle();
+    const previewSnap = buildHighlightsSnapshotForMonth(monthKey, false);
+
+    container.innerHTML = `
+        <!-- Editorial Composer -->
+        <div class="hl-section">
+            <div class="hl-section-head" style="margin-bottom: 14px;">
+                <div>
+                    <h4 class="hl-section-title">1. Contenido y Diseño del Boletín</h4>
+                    <div style="font-size: 0.8em; color: #64748b; margin-top: 2px;">Todo lo que aparece en el boletín se puede editar y se refleja en vivo en la vista previa.</div>
+                </div>
+                <button type="button" onclick="saveMonthlyHighlightsDraft('${monthKey}')" class="btn-action" style="background: #ffffff; color: #1e293b; border: 1px solid #cbd5e1; padding: 6px 12px; font-size: 0.82em;">
+                    <span class="material-symbols-outlined" style="font-size: 16px;">save</span> Guardar Borrador
+                </button>
+            </div>
+
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px; margin-bottom: 12px;">
+                <div>
+                    <label for="nl-headline-input" style="display: block; font-size: 0.81em; font-weight: 600; color: #475569; margin-bottom: 5px;">Titular del Boletín</label>
+                    <input type="text" id="nl-headline-input" value="${escapeHtmlForHighlights(initialHeadline)}" oninput="updateLiveNewsletterPreview()" style="width: 100%; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 8px; box-sizing: border-box; font-size: 0.92em; color: #1e293b;">
+                </div>
+                <div>
+                    <label for="nl-subtitle-input" style="display: block; font-size: 0.81em; font-weight: 600; color: #475569; margin-bottom: 5px;">Subtítulo / Bajada</label>
+                    <input type="text" id="nl-subtitle-input" value="${escapeHtmlForHighlights(initialSubtitle)}" oninput="updateLiveNewsletterPreview()" style="width: 100%; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 8px; box-sizing: border-box; font-size: 0.92em; color: #1e293b;">
+                </div>
+            </div>
+
+            <div style="margin-bottom: 12px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 5px;">
+                    <label for="hl-admin-note" style="font-size: 0.81em; font-weight: 600; color: #475569; margin: 0;">Carta / Nota Editorial del Mes (Opcional)</label>
+                    <div style="display: flex; align-items: center; gap: 6px;">
+                        <label for="nl-note-title-input" style="font-size: 0.76em; color: #64748b; margin: 0;">Encabezado:</label>
+                        <input type="text" id="nl-note-title-input" value="${escapeHtmlForHighlights(fields.noteSectionTitle)}" data-default="${escapeHtmlForHighlights(defaults.noteSectionTitle)}" oninput="updateLiveNewsletterPreview()" style="padding: 4px 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 0.8em; color: #1e293b; width: 150px;">
+                    </div>
+                </div>
+                <textarea id="hl-admin-note" rows="3" oninput="updateLiveNewsletterPreview()" placeholder="Estimados hermanos, queremos agradecerles de corazón por su constante entusiasmo durante este mes..." style="width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; box-sizing: border-box; font-size: 0.92em; font-family: inherit; color: #1e293b; resize: vertical;">${escapeHtmlForHighlights(rec.adminNote)}</textarea>
+            </div>
+
+            <label style="display: flex; align-items: center; gap: 9px; font-size: 0.86em; color: #334155; font-weight: 500; cursor: pointer;">
+                <input type="checkbox" id="hl-anon-toggle" ${rec.anonymousQuotes ? 'checked' : ''} onchange="handleHighlightsAnonToggleChange()" style="width: 17px; height: 17px; accent-color: #1E3A5F; margin: 0;">
+                <span>Publicar experiencias de forma anónima (mostrar “Publicador PPAM” en lugar del nombre)</span>
+            </label>
+
+            <details id="nl-customize-details" class="nl-customize-details" ${prevDetailsOpen ? 'open' : ''}>
+                <summary>
+                    <span style="display: inline-flex; align-items: center; gap: 7px;">
+                        <span class="material-symbols-outlined" style="font-size: 18px;">tune</span>
+                        Editar todos los textos, cifras, gráfico y pie de página del boletín
+                    </span>
+                    <span style="font-size: 0.85em; font-weight: 500; color: #64748b;">Expandir / Ocultar</span>
+                </summary>
+                <div class="nl-customize-body">
+                    <!-- Masthead & Edition -->
+                    <div>
+                        <div class="nl-customize-group-title">Cabecera Superior y Etiqueta de Edición</div>
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px;">
+                            <div>
+                                <label for="nl-masthead-left" style="display: block; font-size: 0.76em; font-weight: 600; color: #475569; margin-bottom: 3px;">Cabecera izquierda</label>
+                                <input type="text" id="nl-masthead-left" class="nl-mini-input" value="${escapeHtmlForHighlights(fields.mastheadLeft)}" data-default="${escapeHtmlForHighlights(defaults.mastheadLeft)}" oninput="updateLiveNewsletterPreview()">
+                            </div>
+                            <div>
+                                <label for="nl-masthead-right" style="display: block; font-size: 0.76em; font-weight: 600; color: #475569; margin-bottom: 3px;">Cabecera derecha</label>
+                                <input type="text" id="nl-masthead-right" class="nl-mini-input" value="${escapeHtmlForHighlights(fields.mastheadRight)}" data-default="${escapeHtmlForHighlights(defaults.mastheadRight)}" oninput="updateLiveNewsletterPreview()">
+                            </div>
+                            <div>
+                                <label for="nl-edition-kicker" style="display: block; font-size: 0.76em; font-weight: 600; color: #475569; margin-bottom: 3px;">Etiqueta sobre el titular</label>
+                                <input type="text" id="nl-edition-kicker" class="nl-mini-input" value="${escapeHtmlForHighlights(fields.editionKicker)}" data-default="${escapeHtmlForHighlights(defaults.editionKicker)}" oninput="updateLiveNewsletterPreview()">
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 3-Column Metrics Band -->
+                    <div style="padding-top: 10px; border-top: 1px solid #e2e8f0;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px;">
+                            <div class="nl-customize-group-title" style="margin: 0;">Banda de Cifras (3 columnas)</div>
+                            <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 0.8em; font-weight: 600; color: #334155; cursor: pointer;">
+                                <input type="checkbox" id="nl-show-metrics-toggle" ${fields.showMetricsBand ? 'checked' : ''} onchange="updateLiveNewsletterPreview()" style="width: 15px; height: 15px; accent-color: #1E3A5F; margin: 0;">
+                                Mostrar banda de cifras
+                            </label>
+                        </div>
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr)); gap: 10px;">
+                            <div style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 6px;">
+                                <div style="font-size: 0.74em; font-weight: 700; color: #64748b;">Columna 1</div>
+                                <input type="text" id="nl-metric1-val" class="nl-mini-input" value="${escapeHtmlForHighlights(fields.metric1Value)}" data-default="${escapeHtmlForHighlights(defaults.metric1Value)}" placeholder="Número" oninput="updateLiveNewsletterPreview()" style="font-weight: 700;">
+                                <input type="text" id="nl-metric1-label" class="nl-mini-input" value="${escapeHtmlForHighlights(fields.metric1Label)}" data-default="${escapeHtmlForHighlights(defaults.metric1Label)}" placeholder="Etiqueta" oninput="updateLiveNewsletterPreview()">
+                                <input type="text" id="nl-metric1-sub" class="nl-mini-input" value="${escapeHtmlForHighlights(fields.metric1Sub)}" data-default="${escapeHtmlForHighlights(defaults.metric1Sub)}" placeholder="Subtexto (opcional)" oninput="updateLiveNewsletterPreview()">
+                            </div>
+                            <div style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 6px;">
+                                <div style="font-size: 0.74em; font-weight: 700; color: #64748b;">Columna 2</div>
+                                <input type="text" id="nl-metric2-val" class="nl-mini-input" value="${escapeHtmlForHighlights(fields.metric2Value)}" data-default="${escapeHtmlForHighlights(defaults.metric2Value)}" placeholder="Número" oninput="updateLiveNewsletterPreview()" style="font-weight: 700;">
+                                <input type="text" id="nl-metric2-label" class="nl-mini-input" value="${escapeHtmlForHighlights(fields.metric2Label)}" data-default="${escapeHtmlForHighlights(defaults.metric2Label)}" placeholder="Etiqueta" oninput="updateLiveNewsletterPreview()">
+                                <input type="text" id="nl-metric2-sub" class="nl-mini-input" value="${escapeHtmlForHighlights(fields.metric2Sub)}" data-default="${escapeHtmlForHighlights(defaults.metric2Sub)}" placeholder="Subtexto (opcional)" oninput="updateLiveNewsletterPreview()">
+                            </div>
+                            <div style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 6px;">
+                                <div style="font-size: 0.74em; font-weight: 700; color: #64748b;">Columna 3</div>
+                                <input type="text" id="nl-metric3-val" class="nl-mini-input" value="${escapeHtmlForHighlights(fields.metric3Value)}" data-default="${escapeHtmlForHighlights(defaults.metric3Value)}" placeholder="Número" oninput="updateLiveNewsletterPreview()" style="font-weight: 700;">
+                                <input type="text" id="nl-metric3-label" class="nl-mini-input" value="${escapeHtmlForHighlights(fields.metric3Label)}" data-default="${escapeHtmlForHighlights(defaults.metric3Label)}" placeholder="Etiqueta" oninput="updateLiveNewsletterPreview()">
+                                <input type="text" id="nl-metric3-sub" class="nl-mini-input" value="${escapeHtmlForHighlights(fields.metric3Sub)}" data-default="${escapeHtmlForHighlights(defaults.metric3Sub)}" placeholder="Subtexto (opcional)" oninput="updateLiveNewsletterPreview()">
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Experience Section Headings -->
+                    <div style="padding-top: 10px; border-top: 1px solid #e2e8f0;">
+                        <div class="nl-customize-group-title">Títulos de Secciones de Experiencias (dejar vacío para ocultar el título)</div>
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px;">
+                            <div>
+                                <label for="nl-featured-title-input" style="display: block; font-size: 0.76em; font-weight: 600; color: #475569; margin-bottom: 3px;">Bloque principal de experiencias</label>
+                                <input type="text" id="nl-featured-title-input" class="nl-mini-input" value="${escapeHtmlForHighlights(fields.featuredSectionTitle)}" data-default="${escapeHtmlForHighlights(defaults.featuredSectionTitle)}" oninput="updateLiveNewsletterPreview()">
+                            </div>
+                            <div>
+                                <label for="nl-more-stories-title-input" style="display: block; font-size: 0.76em; font-weight: 600; color: #475569; margin-bottom: 3px;">Bloque adicional de tarjetas</label>
+                                <input type="text" id="nl-more-stories-title-input" class="nl-mini-input" value="${escapeHtmlForHighlights(fields.moreStoriesSectionTitle)}" data-default="${escapeHtmlForHighlights(defaults.moreStoriesSectionTitle)}" oninput="updateLiveNewsletterPreview()">
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 6-Month Chart -->
+                    <div style="padding-top: 10px; border-top: 1px solid #e2e8f0;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px;">
+                            <div class="nl-customize-group-title" style="margin: 0;">Gráfico de Ritmo (6 Meses)</div>
+                            <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 0.8em; font-weight: 600; color: #334155; cursor: pointer;">
+                                <input type="checkbox" id="nl-show-trend-toggle" ${fields.showTrendChart ? 'checked' : ''} onchange="updateLiveNewsletterPreview()" style="width: 15px; height: 15px; accent-color: #1E3A5F; margin: 0;">
+                                Mostrar gráfico en el boletín
+                            </label>
+                        </div>
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px;">
+                            <div>
+                                <label for="nl-trend-title-input" style="display: block; font-size: 0.76em; font-weight: 600; color: #475569; margin-bottom: 3px;">Título del gráfico</label>
+                                <input type="text" id="nl-trend-title-input" class="nl-mini-input" value="${escapeHtmlForHighlights(fields.trendSectionTitle)}" data-default="${escapeHtmlForHighlights(defaults.trendSectionTitle)}" oninput="updateLiveNewsletterPreview()">
+                            </div>
+                            <div>
+                                <label for="nl-trend-subtitle-input" style="display: block; font-size: 0.76em; font-weight: 600; color: #475569; margin-bottom: 3px;">Subtítulo derecho del gráfico</label>
+                                <input type="text" id="nl-trend-subtitle-input" class="nl-mini-input" value="${escapeHtmlForHighlights(fields.trendSectionSubtitle)}" data-default="${escapeHtmlForHighlights(defaults.trendSectionSubtitle)}" oninput="updateLiveNewsletterPreview()">
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Footer / Colophon -->
+                    <div style="padding-top: 10px; border-top: 1px solid #e2e8f0;">
+                        <div class="nl-customize-group-title">Pie de Página</div>
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px;">
+                            <div>
+                                <label for="nl-footer-left" style="display: block; font-size: 0.76em; font-weight: 600; color: #475569; margin-bottom: 3px;">Pie izquierdo</label>
+                                <input type="text" id="nl-footer-left" class="nl-mini-input" value="${escapeHtmlForHighlights(fields.footerLeft)}" data-default="${escapeHtmlForHighlights(defaults.footerLeft)}" oninput="updateLiveNewsletterPreview()">
+                            </div>
+                            <div>
+                                <label for="nl-footer-right" style="display: block; font-size: 0.76em; font-weight: 600; color: #475569; margin-bottom: 3px;">Pie derecho</label>
+                                <input type="text" id="nl-footer-right" class="nl-mini-input" value="${escapeHtmlForHighlights(fields.footerRight)}" data-default="${escapeHtmlForHighlights(defaults.footerRight)}" oninput="updateLiveNewsletterPreview()">
+                            </div>
+                        </div>
+                    </div>
+
+                    <div style="display: flex; justify-content: flex-end; padding-top: 4px;">
+                        <button type="button" onclick="resetNewsletterCustomFields('${monthKey}')" class="btn-action" style="background: #ffffff; color: #475569; border: 1px solid #cbd5e1; padding: 6px 12px; font-size: 0.8em;">
+                            <span class="material-symbols-outlined" style="font-size: 15px;">restart_alt</span> Restaurar valores automáticos
+                        </button>
+                    </div>
+                </div>
+            </details>
+        </div>
+
+        <!-- Experience Curation & Editing -->
+        <div class="hl-section">
+            <div class="hl-section-head">
+                <div>
+                    <h4 class="hl-section-title">2. Curación y Edición de Experiencias</h4>
+                    <div style="font-size: 0.8em; color: #64748b; margin-top: 2px; font-variant-numeric: tabular-nums;">
+                        ${orderedStarred.length} ${orderedStarred.length === 1 ? 'incluida' : 'incluidas'} (${featuredCount} en formato amplio) · Puedes marcar varias como <strong>Destacado</strong> sin que aparezca esa palabra en el documento. Editar aquí no altera el informe original.
+                    </div>
+                </div>
+                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                    <button type="button" onclick="addCustomNewsletterExperience('${monthKey}')" class="btn-action" style="background: #ffffff; color: #1E3A5F; border: 1px solid #cbd5e1; padding: 6px 12px; font-size: 0.82em;">
+                        <span class="material-symbols-outlined" style="font-size: 16px;">add</span> Añadir experiencia manual
+                    </button>
+                    <button type="button" onclick="jumpToStarCommentsForMonth('${monthKey}')" class="btn-action" style="background: #ffffff; color: #334155; border: 1px solid #cbd5e1; padding: 6px 12px; font-size: 0.82em;">
+                        <span class="material-symbols-outlined" style="font-size: 16px;">view_list</span> Ver Lista Completa
+                    </button>
+                </div>
+            </div>
+            ${featuredEditorHtml}
+            ${quickPickHtml}
+        </div>
+
+        <!-- Live Editorial Newsletter Preview -->
+        <div style="margin-top: 24px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; padding: 0 2px;">
+                <div>
+                    <h4 style="margin: 0; font-size: 1.04em; font-weight: 700; color: #1e293b;">3. Vista Previa del Boletín para Participantes</h4>
+                    <div style="font-size: 0.8em; color: #64748b; margin-top: 2px;">Así verán el boletín los publicadores cuando hagas clic en “Publicar Boletín”.</div>
+                </div>
+            </div>
+            <div id="nl-live-preview-container">
+                ${buildParticipantNewsletterHtml(previewSnap)}
+            </div>
+        </div>
+    `;
+}
+
+async function publishMonthlyHighlights() {
+    const monthKey = getSelectedHighlightsMonth();
+    if (!monthKey) return;
+
+    const btn = document.getElementById('btn-hl-publish');
+    if (btn) btn.disabled = true;
+
+    try {
+        const data = computeMonthlyHighlightsData(monthKey);
+        const rec = getHighlightsMonthRecord(monthKey);
+        const { overridesToSave } = resolveNewsletterCustomFields(monthKey, data, rec, true);
+        const snapshot = buildHighlightsSnapshotForMonth(monthKey, true);
+
+        rec.newsletterHeadline = snapshot.newsletterHeadline;
+        rec.newsletterSubtitle = snapshot.newsletterSubtitle;
+        rec.adminNote = snapshot.adminNote;
+        rec.anonymousQuotes = snapshot.anonymousQuotes;
+        rec.customFields = overridesToSave;
+        rec.featuredKeys = getEffectiveFeaturedKeys(rec);
+        rec.published = true;
+        rec.publishedAt = new Date().toISOString();
+        rec.snapshot = snapshot;
+
+        monthlyHighlightsCache.months[monthKey] = rec;
+        await persistMonthlyHighlightsDoc();
+
+        const hlSelect = document.getElementById('hl-month-select');
+        if (hlSelect) {
+            const opt = Array.from(hlSelect.options).find(o => o.value === monthKey);
+            if (opt) opt.textContent = `${formatMonthYearSpanish(monthKey)} (Publicado)`;
+        }
+
+        renderMonthlyHighlightsStudio();
+        showToast(`¡Boletín de ${snapshot.monthLabel} publicado para los publicadores!`);
+    } catch (e) {
+        console.error("Error publishing newsletter:", e);
+        showToast("Error al publicar el boletín: " + e.message, "error");
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function unpublishMonthlyHighlights() {
+    const monthKey = getSelectedHighlightsMonth();
+    if (!monthKey) return;
+
+    const confirmed = await showConfirm(
+        `¿Deseas ocultar el Boletín Mensual de ${formatMonthYearSpanish(monthKey)} de la vista de los publicadores? Tus ediciones y experiencias seguirán guardadas como borrador.`,
+        "Ocultar Boletín Publicado",
+        "#b91c1c"
+    );
+    if (!confirmed) return;
+
+    try {
+        const rec = getHighlightsMonthRecord(monthKey);
+        rec.published = false;
+        monthlyHighlightsCache.months[monthKey] = rec;
+        await persistMonthlyHighlightsDoc();
+
+        const hlSelect = document.getElementById('hl-month-select');
+        if (hlSelect) {
+            const opt = Array.from(hlSelect.options).find(o => o.value === monthKey);
+            if (opt) opt.textContent = formatMonthYearSpanish(monthKey);
+        }
+
+        renderMonthlyHighlightsStudio();
+        showToast("Boletín ocultado de la vista de publicadores.");
+    } catch (e) {
+        console.error("Error unpublishing newsletter:", e);
+        showToast("Error al ocultar el boletín: " + e.message, "error");
+    }
+}
+
+function wrapCanvasTextLines(ctx, text, maxWidth, maxLines) {
+    const words = String(text || '').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+    const lines = [];
+    let currentLine = '';
+
+    for (let i = 0; i < words.length; i++) {
+        const testLine = currentLine ? `${currentLine} ${words[i]}` : words[i];
+        if (ctx.measureText(testLine).width <= maxWidth) {
+            currentLine = testLine;
+        } else {
+            if (currentLine) lines.push(currentLine);
+            currentLine = words[i];
+            if (lines.length >= maxLines) break;
+        }
+    }
+    if (currentLine && lines.length < maxLines) {
+        lines.push(currentLine);
+    }
+    if (lines.length === maxLines && words.join(' ').length > lines.join(' ').length) {
+        let last = lines[maxLines - 1];
+        while (last.length > 4 && ctx.measureText(`${last}…`).width > maxWidth) {
+            last = last.slice(0, -1).trim();
+        }
+        lines[maxLines - 1] = `${last}…`;
+    }
+    return lines;
+}
+
+function drawRoundedRectCanvas(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+}
+
+function downloadMonthlyHighlightsPng() {
+    const monthKey = getSelectedHighlightsMonth();
+    if (!monthKey) return;
+
+    const snap = buildHighlightsSnapshotForMonth(monthKey, true);
+    const W = 1080;
+    const padX = 72;
+    const contentW = W - padX * 2;
+    const fontSerif = "Georgia, 'Times New Roman', serif";
+    const fontSans = "'Plus Jakarta Sans', 'Segoe UI', Helvetica, Arial, sans-serif";
+
+    const mastheadLeft = snap.mastheadLeft !== undefined ? snap.mastheadLeft : 'PPAM Encarnación';
+    const mastheadRight = snap.mastheadRight !== undefined ? snap.mastheadRight : `Boletín Mensual · ${snap.monthLabel || ''}`;
+    const editionKicker = snap.editionKicker !== undefined ? snap.editionKicker : `Edición de ${snap.monthLabel || ''}`;
+    const noteSectionTitle = snap.noteSectionTitle !== undefined ? snap.noteSectionTitle : 'Nota del Mes';
+    const featuredSectionTitle = snap.featuredSectionTitle !== undefined ? snap.featuredSectionTitle : 'Experiencias del Mes';
+    const moreStoriesSectionTitle = snap.moreStoriesSectionTitle !== undefined ? snap.moreStoriesSectionTitle : 'Más Experiencias';
+    const footerLeft = snap.footerLeft !== undefined ? snap.footerLeft : 'PPAM Encarnación · Predicación Pública';
+    const footerRight = snap.footerRight !== undefined ? snap.footerRight : 'Gracias por su valioso apoyo este mes';
+
+    const quotes = Array.isArray(snap.featuredExperiences) ? snap.featuredExperiences : [];
+    const hasExplicitFlags = quotes.some(e => typeof e.isFeatured === 'boolean');
+    const prominentList = hasExplicitFlags ? quotes.filter(e => e.isFeatured) : (quotes.length > 0 ? [quotes[0]] : []);
+    const standardList = hasExplicitFlags ? quotes.filter(e => !e.isFeatured) : quotes.slice(1);
+
+    // Measure required height dynamically so multiple featured stories never clip
+    const measureCanvas = document.createElement('canvas');
+    const mctx = measureCanvas.getContext('2d');
+    if (!mctx) return;
+
+    let estY = 128;
+    if (editionKicker) estY += 34;
+    if (snap.newsletterHeadline) {
+        mctx.font = `600 48px ${fontSerif}`;
+        estY += wrapCanvasTextLines(mctx, snap.newsletterHeadline, contentW - 40, 2).length * 56 + 10;
+    }
+    if (snap.newsletterSubtitle) {
+        mctx.font = `400 22px ${fontSans}`;
+        estY += wrapCanvasTextLines(mctx, snap.newsletterSubtitle, contentW - 80, 2).length * 32 + 16;
+    }
+    if (snap.showMetricsBand !== false) estY += 168;
+    if (snap.adminNote) {
+        mctx.font = `400 22px ${fontSans}`;
+        estY += (noteSectionTitle ? 32 : 0) + wrapCanvasTextLines(mctx, snap.adminNote, contentW, 5).length * 32 + 44;
+    }
+    if (prominentList.length > 0) {
+        if (featuredSectionTitle) estY += 34;
+        prominentList.forEach(exp => {
+            if (exp.title) estY += 36;
+            mctx.font = `italic 26px ${fontSerif}`;
+            estY += wrapCanvasTextLines(mctx, `“${exp.comments}”`, contentW - 60, 5).length * 37 + 64;
+        });
+    }
+    if (standardList.length > 0) {
+        const gridHeading = prominentList.length > 0 ? moreStoriesSectionTitle : featuredSectionTitle;
+        if (gridHeading) estY += 34;
+        standardList.forEach(exp => {
+            mctx.font = `400 20px ${fontSans}`;
+            const lines = wrapCanvasTextLines(mctx, `“${exp.comments}”`, contentW - 48, 4);
+            estY += (exp.title ? 82 : 52) + lines.length * 29 + 18;
+        });
+    }
+    estY += 96; // footer + breathing room
+
+    const H = Math.max(1350, Math.min(2800, estY));
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    // Warm archival paper canvas
+    ctx.fillStyle = '#FBF9F5';
+    ctx.fillRect(0, 0, W, H);
+
+    // Editorial Masthead (double rule)
+    let cursorY = 54;
+    if (mastheadLeft || mastheadRight) {
+        ctx.fillStyle = '#1E3A5F';
+        ctx.fillRect(padX, cursorY, contentW, 4);
+
+        ctx.fillStyle = '#57534E';
+        ctx.font = `600 18px ${fontSans}`;
+        ctx.textAlign = 'left';
+        if (mastheadLeft) ctx.fillText(mastheadLeft.toUpperCase(), padX, cursorY + 32);
+        ctx.textAlign = 'right';
+        if (mastheadRight) ctx.fillText(mastheadRight.toUpperCase(), W - padX, cursorY + 32);
+        ctx.textAlign = 'left';
+
+        ctx.fillStyle = '#D8CFC2';
+        ctx.fillRect(padX, cursorY + 46, contentW, 1.5);
+        cursorY += 86;
+    }
+
+    // Centered Serif Headline & Deck
+    ctx.textAlign = 'center';
+    if (editionKicker) {
+        ctx.fillStyle = '#1E3A5F';
+        ctx.font = `700 18px ${fontSans}`;
+        ctx.fillText(editionKicker.toUpperCase(), W / 2, cursorY);
+        cursorY += 46;
+    } else {
+        cursorY += 14;
+    }
+
+    if (snap.newsletterHeadline) {
+        ctx.fillStyle = '#1C1917';
+        ctx.font = `600 48px ${fontSerif}`;
+        const headLines = wrapCanvasTextLines(ctx, snap.newsletterHeadline, contentW - 40, 2);
+        headLines.forEach(line => {
+            ctx.fillText(line, W / 2, cursorY);
+            cursorY += 56;
+        });
+    }
+
+    if (snap.newsletterSubtitle) {
+        ctx.fillStyle = '#57534E';
+        ctx.font = `400 22px ${fontSans}`;
+        const deckLines = wrapCanvasTextLines(ctx, snap.newsletterSubtitle, contentW - 80, 2);
+        deckLines.forEach(line => {
+            ctx.fillText(line, W / 2, cursorY + 2);
+            cursorY += 32;
+        });
+    }
+
+    cursorY += 20;
+
+    // 3-Column Editorial Metrics Band
+    if (snap.showMetricsBand !== false) {
+        const bandH = 132;
+        ctx.fillStyle = 'rgba(255,255,255,0.78)';
+        ctx.fillRect(padX, cursorY, contentW, bandH);
+        ctx.fillStyle = '#D8CFC2';
+        ctx.fillRect(padX, cursorY, contentW, 1.5);
+        ctx.fillRect(padX, cursorY + bandH, contentW, 1.5);
+
+        const colW = contentW / 3;
+        const metrics = Array.isArray(snap.metrics) && snap.metrics.length === 3
+            ? snap.metrics
+            : [
+                { value: String(snap.kpis.totalInteractions), label: 'Interacciones', sub: '' },
+                { value: String(snap.kpis.completedShifts), label: 'Turnos Realizados', sub: '' },
+                { value: String(snap.kpis.activePublishersCount), label: 'Publicadores Participantes', sub: '' }
+            ];
+
+        metrics.forEach((m, i) => {
+            const cx = padX + colW * i + colW / 2;
+            if (i > 0) {
+                ctx.fillStyle = '#E5DFD5';
+                ctx.fillRect(padX + colW * i, cursorY + 22, 1.5, bandH - 44);
+            }
+            ctx.fillStyle = '#1E3A5F';
+            ctx.font = `600 48px ${fontSerif}`;
+            ctx.fillText(String(m.value ?? ''), cx, cursorY + 64);
+            ctx.fillStyle = '#44403C';
+            ctx.font = `600 17px ${fontSans}`;
+            ctx.fillText(String(m.label || ''), cx, cursorY + 95);
+            if (m.sub) {
+                ctx.fillStyle = '#78716C';
+                ctx.font = `400 14px ${fontSans}`;
+                const subShort = wrapCanvasTextLines(ctx, m.sub, colW - 24, 1)[0] || '';
+                ctx.fillText(subShort, cx, cursorY + 118);
+            }
+        });
+
+        cursorY += bandH + 34;
+    }
+
+    ctx.textAlign = 'left';
+
+    // Optional Editorial Letter
+    if (snap.adminNote) {
+        if (noteSectionTitle) {
+            ctx.fillStyle = '#1E3A5F';
+            ctx.font = `700 16px ${fontSans}`;
+            ctx.fillText(noteSectionTitle.toUpperCase(), padX, cursorY);
+            cursorY += 28;
+        }
+
+        ctx.fillStyle = '#292524';
+        ctx.font = `400 22px ${fontSans}`;
+        const noteLines = wrapCanvasTextLines(ctx, snap.adminNote, contentW, 5);
+        noteLines.forEach(line => {
+            ctx.fillText(line, padX, cursorY);
+            cursorY += 32;
+        });
+
+        ctx.fillStyle = '#E5DFD5';
+        ctx.fillRect(padX, cursorY + 8, contentW, 1.5);
+        cursorY += 34;
+    }
+
+    // Prominent Experiences (no "DESTACADA" word ever printed)
+    const footerReserve = 78;
+    if (prominentList.length > 0) {
+        ctx.textAlign = 'center';
+        if (featuredSectionTitle) {
+            ctx.fillStyle = '#1E3A5F';
+            ctx.font = `700 16px ${fontSans}`;
+            ctx.fillText(featuredSectionTitle.toUpperCase(), W / 2, cursorY);
+            cursorY += 32;
+        }
+
+        prominentList.forEach((exp, idx) => {
+            if (cursorY > H - footerReserve - 110) return;
+            if (idx > 0) {
+                ctx.fillStyle = '#E5DFD5';
+                ctx.fillRect(padX + 120, cursorY - 12, contentW - 240, 1.5);
+                cursorY += 22;
+            }
+            if (exp.title) {
+                ctx.fillStyle = '#1C1917';
+                ctx.font = `600 27px ${fontSerif}`;
+                ctx.fillText(exp.title, W / 2, cursorY);
+                cursorY += 35;
+            }
+
+            ctx.fillStyle = '#292524';
+            ctx.font = `italic 26px ${fontSerif}`;
+            const leadLines = wrapCanvasTextLines(ctx, `“${exp.comments}”`, contentW - 60, 5);
+            leadLines.forEach(line => {
+                ctx.fillText(line, W / 2, cursorY);
+                cursorY += 37;
+            });
+
+            const metaStr = [exp.location, exp.dateLabel, exp.authorLabel].filter(Boolean).join('  ·  ');
+            if (metaStr) {
+                ctx.fillStyle = '#78716C';
+                ctx.font = `500 18px ${fontSans}`;
+                ctx.fillText(metaStr, W / 2, cursorY + 4);
+                cursorY += 34;
+            } else {
+                cursorY += 12;
+            }
+        });
+
+        ctx.fillStyle = '#D8CFC2';
+        ctx.fillRect(padX, cursorY, contentW, 1.5);
+        cursorY += 30;
+        ctx.textAlign = 'left';
+    }
+
+    // Standard Experience Cards
+    if (standardList.length > 0) {
+        const gridHeading = prominentList.length > 0 ? moreStoriesSectionTitle : featuredSectionTitle;
+        if (gridHeading && cursorY < H - footerReserve - 140) {
+            ctx.fillStyle = '#1E3A5F';
+            ctx.font = `700 16px ${fontSans}`;
+            ctx.fillText(gridHeading.toUpperCase(), padX, cursorY);
+            cursorY += 22;
+        }
+
+        standardList.forEach(exp => {
+            if (cursorY > H - footerReserve - 120) return;
+            ctx.font = `400 20px ${fontSans}`;
+            const lines = wrapCanvasTextLines(ctx, `“${exp.comments}”`, contentW - 48, 4);
+            const hasTitle = Boolean(exp.title);
+            const metaStr = [exp.location, exp.dateLabel, exp.authorLabel].filter(Boolean).join('  ·  ');
+            const boxH = (hasTitle ? 74 : 44) + lines.length * 29 + (metaStr ? 14 : 0);
+            if (cursorY + boxH > H - footerReserve) return;
+
+            drawRoundedRectCanvas(ctx, padX, cursorY, contentW, boxH, 10);
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fill();
+            ctx.strokeStyle = '#E5DFD5';
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+
+            let textY = cursorY + 32;
+            if (hasTitle) {
+                ctx.fillStyle = '#1C1917';
+                ctx.font = `600 22px ${fontSerif}`;
+                ctx.fillText(exp.title, padX + 24, textY);
+                textY += 30;
+            }
+            ctx.fillStyle = '#3F3B37';
+            ctx.font = `400 20px ${fontSans}`;
+            lines.forEach(line => {
+                ctx.fillText(line, padX + 24, textY);
+                textY += 29;
+            });
+            if (metaStr) {
+                ctx.fillStyle = '#78716C';
+                ctx.font = `500 17px ${fontSans}`;
+                ctx.fillText(metaStr, padX + 24, cursorY + boxH - 16);
+            }
+
+            cursorY += boxH + 16;
+        });
+    }
+
+    // Colophon Footer
+    if (footerLeft || footerRight) {
+        ctx.fillStyle = '#D8CFC2';
+        ctx.fillRect(padX, H - 58, contentW, 1.5);
+        ctx.fillStyle = '#78716C';
+        ctx.font = `500 17px ${fontSans}`;
+        ctx.textAlign = 'left';
+        if (footerLeft) ctx.fillText(footerLeft, padX, H - 26);
+        ctx.textAlign = 'right';
+        if (footerRight) ctx.fillText(footerRight, W - padX, H - 26);
+    }
+
+    const link = document.createElement('a');
+    link.download = `boletin-ppam-${monthKey}.png`;
+    link.href = canvas.toDataURL('image/png');
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    showToast(`Imagen del boletín descargada: boletin-ppam-${monthKey}.png`);
+}
+
+function triggerPrintHighlightsSheet() {
+    const cleanup = () => {
+        document.body.classList.remove('printing-monthly-highlights');
+        window.removeEventListener('afterprint', cleanup);
+    };
+
+    document.body.classList.add('printing-monthly-highlights');
+    window.addEventListener('afterprint', cleanup);
+    setTimeout(() => {
+        window.print();
+        setTimeout(cleanup, 15000);
+    }, 60);
+}
+
+function printMonthlyHighlightsPdf() {
+    const monthKey = getSelectedHighlightsMonth();
+    if (!monthKey) return;
+
+    const sheet = document.getElementById('highlights-print-sheet');
+    if (!sheet) return;
+
+    const snap = buildHighlightsSnapshotForMonth(monthKey);
+    sheet.innerHTML = buildParticipantNewsletterHtml(snap);
+    triggerPrintHighlightsSheet();
 }
 
 // ==========================================
@@ -4562,6 +6902,27 @@ window.markAdminNotifDirty = markAdminNotifDirty;
 window.resetSingleNotificationScenario = resetSingleNotificationScenario;
 window.resetAllNotificationScenariosToDefault = resetAllNotificationScenariosToDefault;
 window.saveAdminNotificationSettings = saveAdminNotificationSettings;
+window.switchReportsSubView = switchReportsSubView;
+window.handleAdminReportsMonthChange = handleAdminReportsMonthChange;
+window.handleHighlightsMonthChange = handleHighlightsMonthChange;
+window.jumpToStarCommentsForMonth = jumpToStarCommentsForMonth;
+window.toggleStarShiftReport = toggleStarShiftReport;
+window.removeNewsletterExperience = removeNewsletterExperience;
+window.addCustomNewsletterExperience = addCustomNewsletterExperience;
+window.toggleFeaturedNewsletterExperience = toggleFeaturedNewsletterExperience;
+window.toggleEditNewsletterExperience = toggleEditNewsletterExperience;
+window.saveEditedNewsletterExperience = saveEditedNewsletterExperience;
+window.resetEditedNewsletterExperience = resetEditedNewsletterExperience;
+window.resetNewsletterCustomFields = resetNewsletterCustomFields;
+window.moveStarredExperience = moveStarredExperience;
+window.saveMonthlyHighlightsDraft = saveMonthlyHighlightsDraft;
+window.handleHighlightsAnonToggleChange = handleHighlightsAnonToggleChange;
+window.updateLiveNewsletterPreview = updateLiveNewsletterPreview;
+window.publishMonthlyHighlights = publishMonthlyHighlights;
+window.unpublishMonthlyHighlights = unpublishMonthlyHighlights;
+window.downloadMonthlyHighlightsPng = downloadMonthlyHighlightsPng;
+window.printMonthlyHighlightsPdf = printMonthlyHighlightsPdf;
+window.printAdminReportPdf = printAdminReportPdf;
 
 // For Node.js testing
 if (typeof module !== 'undefined' && module.exports) {

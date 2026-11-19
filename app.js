@@ -1243,6 +1243,43 @@ async function loadMyShifts() {
       container.appendChild(inactiveBanner);
     }
 
+    // Show warm editorial Boletín Mensual card if Admin has published at least one edition
+    await ensurePublishedMonthlyHighlightsLoaded();
+    const publishedHlKeys = getPublishedMonthlyHighlightKeys();
+    if (publishedHlKeys.length > 0) {
+      const latestKey = publishedHlKeys[0];
+      const latestSnap = publishedMonthlyHighlightsCache.months[latestKey].snapshot;
+      const expCount = Array.isArray(latestSnap.featuredExperiences) ? latestSnap.featuredExperiences.length : 0;
+      const bannerKicker = latestSnap.mastheadRight || `Boletín Mensual · ${latestSnap.monthLabel}`;
+      const bannerHeadline = latestSnap.newsletterHeadline || `Boletín de ${latestSnap.monthLabel}`;
+      const m0 = Array.isArray(latestSnap.metrics) && latestSnap.metrics[0] ? `${latestSnap.metrics[0].value} ${(latestSnap.metrics[0].label || '').toLowerCase()}`.trim() : `${Number(latestSnap.kpis?.totalInteractions) || 0} interacciones`;
+      const m1 = Array.isArray(latestSnap.metrics) && latestSnap.metrics[1] ? `${latestSnap.metrics[1].value} ${(latestSnap.metrics[1].label || '').toLowerCase()}`.trim() : `${Number(latestSnap.kpis?.completedShifts) || 0} turnos realizados`;
+      const bannerMetaParts = [];
+      if (latestSnap.showMetricsBand !== false) {
+        if (m0) bannerMetaParts.push(m0);
+        if (m1) bannerMetaParts.push(m1);
+      }
+      if (expCount > 0) {
+        bannerMetaParts.push(`${expCount} ${expCount === 1 ? 'experiencia compartida' : 'experiencias compartidas'}`);
+      }
+      const hlBanner = document.createElement('div');
+      hlBanner.style.cssText = 'background: #FBF9F5; border: 1px solid #E5DFD5; border-radius: 10px; padding: 15px 18px; margin-bottom: 18px; display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap;';
+      hlBanner.innerHTML = `
+        <div style="display: flex; align-items: flex-start; gap: 12px; flex: 1; min-width: 220px;">
+          <span class="material-symbols-outlined" style="color: #1E3A5F; font-size: 24px; margin-top: 2px;">newspaper</span>
+          <div>
+            <div style="font-size: 0.72em; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #1E3A5F;">${escapeHtmlPublisherHl(bannerKicker)}</div>
+            <div style="font-family: 'Fraunces', Georgia, serif; font-weight: 600; color: #1C1917; font-size: 1.08em; margin-top: 2px;">${escapeHtmlPublisherHl(bannerHeadline)}</div>
+            ${bannerMetaParts.length > 0 ? `<div style="font-size: 0.84em; color: #78716C; margin-top: 3px; font-variant-numeric: tabular-nums;">${bannerMetaParts.map(p => escapeHtmlPublisherHl(p)).join(' &nbsp;·&nbsp; ')}</div>` : ''}
+          </div>
+        </div>
+        <button type="button" onclick="openPublisherHighlightsModal('${latestKey}')" class="btn-action" style="background: #1E3A5F; color: #FFFFFF; border: 1px solid #1E3A5F; padding: 9px 16px; font-size: 0.86em; white-space: nowrap;">
+          Leer Boletín
+        </button>
+      `;
+      container.appendChild(hlBanner);
+    }
+
     // Check if there are finished shifts without a submitted report from this publisher
     const pendingReportShifts = recentFinishedShifts.filter(s => !getMyReportForShift(s));
     if (pendingReportShifts.length > 0) {
@@ -3370,6 +3407,328 @@ window.clearReadNotifications = clearReadNotifications;
 window.handleNotificationReportClick = handleNotificationReportClick;
 window.handleNotificationGoToShifts = handleNotificationGoToShifts;
 window.refreshClientNotificationSettings = refreshClientNotificationSettings;
+
+// ==========================================
+// PUBLISHER MONTHLY HIGHLIGHTS (READ-ONLY)
+// ==========================================
+let publishedMonthlyHighlightsCache = { months: {} };
+let publishedMonthlyHighlightsLoaded = false;
+
+function escapeHtmlPublisherHl(str) {
+    return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+async function ensurePublishedMonthlyHighlightsLoaded(forceReload = false) {
+    if (publishedMonthlyHighlightsLoaded && !forceReload) return publishedMonthlyHighlightsCache;
+    try {
+        const doc = await db.collection('settings').doc('monthly_highlights').get();
+        if (doc.exists) {
+            const data = doc.data() || {};
+            publishedMonthlyHighlightsCache = {
+                months: (data.months && typeof data.months === 'object') ? data.months : {},
+                updatedAt: data.updatedAt || null
+            };
+        } else {
+            publishedMonthlyHighlightsCache = { months: {}, updatedAt: null };
+        }
+    } catch (e) {
+        console.warn("Could not load published monthly highlights:", e);
+        publishedMonthlyHighlightsCache = { months: {}, updatedAt: null };
+    } finally {
+        publishedMonthlyHighlightsLoaded = true;
+    }
+    return publishedMonthlyHighlightsCache;
+}
+
+function getPublishedMonthlyHighlightKeys() {
+    const months = (publishedMonthlyHighlightsCache && publishedMonthlyHighlightsCache.months) || {};
+    return Object.keys(months)
+        .filter(ym => months[ym] && months[ym].published === true && months[ym].snapshot)
+        .sort()
+        .reverse();
+}
+
+function refreshPublisherMonthlyHighlights(docData) {
+    if (docData && typeof docData === 'object') {
+        publishedMonthlyHighlightsCache = {
+            months: (docData.months && typeof docData.months === 'object') ? docData.months : {},
+            updatedAt: docData.updatedAt || null
+        };
+        publishedMonthlyHighlightsLoaded = true;
+    } else {
+        publishedMonthlyHighlightsLoaded = false;
+    }
+}
+
+function buildPublisherTrendSvg(trend6m, activeMonthKey) {
+    const list = Array.isArray(trend6m) ? trend6m : [];
+    if (list.length === 0) return '';
+    const svgWidth = 640;
+    const svgHeight = 178;
+    const padLeft = 24;
+    const padRight = 24;
+    const padTop = 28;
+    const padBottom = 38;
+    const chartH = svgHeight - padTop - padBottom;
+    const chartW = svgWidth - padLeft - padRight;
+    const maxVal = Math.max(10, ...list.map(item => Number(item.interactions) || 0));
+
+    let gridSvg = '';
+    [0, 0.5, 1].forEach(step => {
+        const y = Math.round(padTop + chartH * (1 - step));
+        gridSvg += `<line x1="${padLeft}" y1="${y}" x2="${svgWidth - padRight}" y2="${y}" stroke="#E5DFD5" stroke-width="1" />`;
+    });
+
+    const slotW = chartW / list.length;
+    const barW = Math.min(50, Math.max(24, Math.floor(slotW * 0.46)));
+    let barsSvg = '';
+
+    list.forEach((item, idx) => {
+        const val = Number(item.interactions) || 0;
+        const isActive = item.ym === activeMonthKey;
+        const barH = val > 0 ? Math.max(5, Math.round((val / maxVal) * chartH)) : 2;
+        const cx = padLeft + slotW * idx + slotW / 2;
+        const x = Math.round(cx - barW / 2);
+        const y = Math.round(padTop + chartH - barH);
+        const fill = isActive ? '#1E3A5F' : (val > 0 ? '#C7BBA8' : '#EAE4DA');
+
+        barsSvg += `
+            <g>
+                <rect x="${x}" y="${y}" width="${barW}" height="${barH}" rx="4" fill="${fill}" />
+                <text x="${cx}" y="${Math.max(14, y - 8)}" text-anchor="middle" fill="${isActive ? '#1C1917' : '#78716C'}" font-size="12.5" font-weight="${isActive ? '700' : '600'}" style="font-variant-numeric: tabular-nums;">${val}</text>
+                <text x="${cx}" y="${padTop + chartH + 19}" text-anchor="middle" fill="${isActive ? '#1C1917' : '#78716C'}" font-size="11.5" font-weight="${isActive ? '700' : '500'}">${escapeHtmlPublisherHl(item.shortLabel || item.ym)}</text>
+            </g>
+        `;
+    });
+
+    return `
+        <svg viewBox="0 0 ${svgWidth} ${svgHeight}" width="100%" height="auto" role="img" aria-label="Ritmo de interacciones de los últimos 6 meses" style="display: block; max-height: 195px;">
+            ${gridSvg}
+            ${barsSvg}
+        </svg>
+    `;
+}
+
+async function openPublisherHighlightsModal(preferredMonthKey) {
+    const modal = document.getElementById('publisher-highlights-modal');
+    const select = document.getElementById('pub-hl-month-select');
+    const body = document.getElementById('pub-hl-modal-body');
+    if (!modal || !select || !body) return;
+
+    modal.style.display = 'flex';
+    body.innerHTML = '<p style="text-align: center; color: #78716C;">Cargando boletín mensual...</p>';
+
+    await ensurePublishedMonthlyHighlightsLoaded();
+    const keys = getPublishedMonthlyHighlightKeys();
+    if (keys.length === 0) {
+        select.style.display = 'none';
+        body.innerHTML = '<p style="text-align: center; color: #78716C;">Aún no hay boletines mensuales publicados.</p>';
+        return;
+    }
+
+    select.style.display = 'inline-block';
+    select.innerHTML = '';
+    const activeKey = (preferredMonthKey && keys.includes(preferredMonthKey)) ? preferredMonthKey : keys[0];
+
+    keys.forEach(ym => {
+        const snap = publishedMonthlyHighlightsCache.months[ym].snapshot;
+        const opt = document.createElement('option');
+        opt.value = ym;
+        opt.textContent = (snap && snap.monthLabel) || ym;
+        if (ym === activeKey) opt.selected = true;
+        select.appendChild(opt);
+    });
+
+    renderPublisherHighlightsModalBody(activeKey);
+}
+
+function closePublisherHighlightsModal() {
+    const modal = document.getElementById('publisher-highlights-modal');
+    if (modal) modal.style.display = 'none';
+}
+
+function formatPublisherExpMetaLine(exp) {
+    const parts = [exp.location, exp.dateLabel, exp.authorLabel].filter(p => p && String(p).trim() !== '');
+    return parts.map(p => escapeHtmlPublisherHl(p)).join(' &nbsp;·&nbsp; ');
+}
+
+function renderPublisherHighlightsModalBody(monthKey) {
+    const body = document.getElementById('pub-hl-modal-body');
+    if (!body) return;
+
+    const rec = publishedMonthlyHighlightsCache && publishedMonthlyHighlightsCache.months && publishedMonthlyHighlightsCache.months[monthKey];
+    if (!rec || !rec.published || !rec.snapshot) {
+        body.innerHTML = '<p style="text-align: center; color: #78716C;">Esta edición del boletín no está disponible.</p>';
+        return;
+    }
+
+    const snap = rec.snapshot;
+    const kpis = snap.kpis || {};
+    const deltas = snap.deltas || {};
+    const expList = Array.isArray(snap.featuredExperiences) ? snap.featuredExperiences : [];
+
+    const mastheadLeft = snap.mastheadLeft !== undefined ? snap.mastheadLeft : 'PPAM Encarnación';
+    const mastheadRight = snap.mastheadRight !== undefined ? snap.mastheadRight : `Boletín Mensual · ${snap.monthLabel || ''}`;
+    const editionKicker = snap.editionKicker !== undefined ? snap.editionKicker : `Edición de ${snap.monthLabel || ''}`;
+    const headline = snap.newsletterHeadline !== undefined ? snap.newsletterHeadline : `Boletín de ${snap.monthLabel || ''}`;
+    const subtitle = snap.newsletterSubtitle !== undefined ? snap.newsletterSubtitle : 'Agradecemos el entusiasmo y el apoyo constante de cada hermano en la predicación pública.';
+    const noteSectionTitle = snap.noteSectionTitle !== undefined ? snap.noteSectionTitle : 'Nota del Mes';
+    const featuredSectionTitle = snap.featuredSectionTitle !== undefined ? snap.featuredSectionTitle : 'Experiencias del Mes';
+    const moreStoriesSectionTitle = snap.moreStoriesSectionTitle !== undefined ? snap.moreStoriesSectionTitle : 'Más Experiencias';
+    const trendSectionTitle = snap.trendSectionTitle !== undefined ? snap.trendSectionTitle : 'Nuestro Ritmo en los Últimos 6 Meses';
+    const trendSectionSubtitle = snap.trendSectionSubtitle !== undefined ? snap.trendSectionSubtitle : 'Interacciones por mes';
+    const footerLeft = snap.footerLeft !== undefined ? snap.footerLeft : 'PPAM Encarnación · Predicación Pública';
+    const footerRight = snap.footerRight !== undefined ? snap.footerRight : 'Gracias por su valioso apoyo este mes';
+
+    const positiveGrowthNote = (deltas.interactions && deltas.interactions.direction === 'up')
+        ? deltas.interactions.text.replace(' vs. mes anterior', ' vs. mes ant.')
+        : 'Conversaciones en el mes';
+
+    const metrics = Array.isArray(snap.metrics) && snap.metrics.length === 3
+        ? snap.metrics
+        : [
+            { value: String(Number(kpis.totalInteractions) || 0), label: 'Interacciones', sub: positiveGrowthNote },
+            { value: String(Number(kpis.completedShifts) || 0), label: 'Turnos Realizados', sub: 'Presencia constante en los puntos' },
+            { value: String(Number(kpis.activePublishersCount) || 0), label: 'Publicadores Participantes', sub: `${Number(kpis.experiencesCount) || 0} experiencias compartidas` }
+        ];
+
+    const metricsBandHtml = (snap.showMetricsBand !== false)
+        ? `
+            <section class="nl-metrics-band" aria-label="Resumen en cifras">
+                ${metrics.map(m => `
+                    <div class="nl-metric-cell">
+                        <div class="nl-metric-num">${escapeHtmlPublisherHl(m.value ?? '')}</div>
+                        ${m.label ? `<div class="nl-metric-label">${escapeHtmlPublisherHl(m.label)}</div>` : ''}
+                        ${m.sub ? `<div class="nl-metric-sub">${escapeHtmlPublisherHl(m.sub)}</div>` : ''}
+                    </div>
+                `).join('')}
+            </section>
+        `
+        : '';
+
+    const letterHtml = snap.adminNote
+        ? `
+            <div class="nl-letter">
+                ${noteSectionTitle ? `<div class="nl-section-kicker">${escapeHtmlPublisherHl(noteSectionTitle)}</div>` : ''}
+                <p class="nl-letter-body">${escapeHtmlPublisherHl(snap.adminNote)}</p>
+            </div>
+        `
+        : '';
+
+    let storiesHtml = '';
+    if (expList.length > 0) {
+        const hasExplicitFlags = expList.some(e => typeof e.isFeatured === 'boolean');
+        const prominentList = hasExplicitFlags
+            ? expList.filter(e => e.isFeatured)
+            : [expList[0]];
+        const standardList = hasExplicitFlags
+            ? expList.filter(e => !e.isFeatured)
+            : expList.slice(1);
+
+        const prominentHtml = prominentList.length > 0
+            ? `
+                <div class="nl-featured-group">
+                    ${featuredSectionTitle ? `<div class="nl-section-kicker" style="text-align: center; margin-bottom: 14px;">${escapeHtmlPublisherHl(featuredSectionTitle)}</div>` : ''}
+                    ${prominentList.map(exp => {
+                        const metaLine = formatPublisherExpMetaLine(exp);
+                        return `
+                            <div class="nl-lead-story">
+                                ${exp.title ? `<h4 class="nl-lead-title">${escapeHtmlPublisherHl(exp.title)}</h4>` : ''}
+                                <p class="nl-lead-quote">“${escapeHtmlPublisherHl(exp.comments)}”</p>
+                                ${metaLine ? `<div class="nl-story-meta">${metaLine}</div>` : ''}
+                            </div>
+                        `;
+                    }).join('')}
+                </div>
+            `
+            : '';
+
+        const gridHeading = prominentList.length > 0 ? moreStoriesSectionTitle : featuredSectionTitle;
+        const secondaryHtml = standardList.length > 0
+            ? `
+                <div style="margin-bottom: 10px;">
+                    ${gridHeading ? `<div class="nl-section-kicker" style="margin-bottom: 14px;">${escapeHtmlPublisherHl(gridHeading)}</div>` : ''}
+                    <div class="nl-story-grid">
+                        ${standardList.map(exp => {
+                            const metaLine = formatPublisherExpMetaLine(exp);
+                            return `
+                                <article class="nl-story-card">
+                                    <div>
+                                        ${exp.title ? `<h5 class="nl-story-title">${escapeHtmlPublisherHl(exp.title)}</h5>` : ''}
+                                        <p class="nl-story-prose">“${escapeHtmlPublisherHl(exp.comments)}”</p>
+                                    </div>
+                                    ${metaLine ? `<div class="nl-story-meta">${metaLine}</div>` : ''}
+                                </article>
+                            `;
+                        }).join('')}
+                    </div>
+                </div>
+            `
+            : '';
+
+        storiesHtml = prominentHtml + secondaryHtml;
+    }
+
+    const trendHtml = (snap.showTrendChart !== false && Array.isArray(snap.trend6m) && snap.trend6m.length > 0)
+        ? `
+            <div class="nl-trend-box">
+                ${(trendSectionTitle || trendSectionSubtitle) ? `
+                    <div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; margin-bottom: 10px;">
+                        ${trendSectionTitle ? `<div class="nl-section-kicker" style="margin: 0;">${escapeHtmlPublisherHl(trendSectionTitle)}</div>` : '<span></span>'}
+                        ${trendSectionSubtitle ? `<span style="font-size: 0.78em; color: #78716C;">${escapeHtmlPublisherHl(trendSectionSubtitle)}</span>` : ''}
+                    </div>
+                ` : ''}
+                ${buildPublisherTrendSvg(snap.trend6m, monthKey)}
+            </div>
+        `
+        : '';
+
+    const mastheadHtml = (mastheadLeft || mastheadRight)
+        ? `
+            <header class="nl-masthead">
+                <span>${escapeHtmlPublisherHl(mastheadLeft)}</span>
+                <span>${escapeHtmlPublisherHl(mastheadRight)}</span>
+            </header>
+        `
+        : '';
+
+    const footerHtml = (footerLeft || footerRight)
+        ? `
+            <footer class="nl-colophon">
+                <span>${escapeHtmlPublisherHl(footerLeft)}</span>
+                <span>${escapeHtmlPublisherHl(footerRight)}</span>
+            </footer>
+        `
+        : '';
+
+    body.innerHTML = `
+        <article class="nl-sheet">
+            ${mastheadHtml}
+
+            <div class="nl-hero">
+                ${editionKicker ? `<div class="nl-kicker">${escapeHtmlPublisherHl(editionKicker)}</div>` : ''}
+                ${headline ? `<h2 class="nl-headline">${escapeHtmlPublisherHl(headline)}</h2>` : ''}
+                ${subtitle ? `<p class="nl-deck">${escapeHtmlPublisherHl(subtitle)}</p>` : ''}
+            </div>
+
+            ${metricsBandHtml}
+            ${letterHtml}
+            ${storiesHtml}
+            ${trendHtml}
+            ${footerHtml}
+        </article>
+    `;
+}
+
+window.openPublisherHighlightsModal = openPublisherHighlightsModal;
+window.closePublisherHighlightsModal = closePublisherHighlightsModal;
+window.renderPublisherHighlightsModalBody = renderPublisherHighlightsModalBody;
+window.refreshPublisherMonthlyHighlights = refreshPublisherMonthlyHighlights;
 
 
 

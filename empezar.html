@@ -3,758 +3,767 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Cómo Empezar | PPAM Encarnación</title>
+  <title>Tutoriales y Cómo Empezar | PPAM Encarnación</title>
+  <meta name="description" content="Video tutoriales en español paso a paso para publicadores de PPAM Encarnación e instrucciones de instalación en Android y iPhone.">
   <link rel="icon" type="image/png" href="icon.png">
-  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined" rel="stylesheet" />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Material+Symbols+Outlined&display=swap" rel="stylesheet" />
   <style>
+      :root {
+          --bg-canvas: #F6F7F9;
+          --bg-surface: #FFFFFF;
+          --border-subtle: #E2E8F0;
+          --border-strong: #CBD5E1;
+          --ink-primary: #0F172A;
+          --ink-secondary: #475569;
+          --ink-muted: #64748B;
+          --brand: #1E3A5F;
+          --brand-hover: #162C49;
+          --brand-soft: #EEF4FB;
+          --success: #15803D;
+          --success-bg: #F0FDF4;
+      }
+
+      * { box-sizing: border-box; }
+
       body {
-          background-color: #f4f6f8;
-          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+          background-color: var(--bg-canvas);
+          font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
           margin: 0;
-          padding: 15px 0;
-          color: #333;
+          padding: 0;
+          color: var(--ink-primary);
+          -webkit-font-smoothing: antialiased;
       }
-      .app-container {
-          max-width: 600px;
-          width: 95%;
+
+      /* Compact Top Bar */
+      .top-bar {
+          position: sticky;
+          top: 0;
+          z-index: 30;
+          background: rgba(255, 255, 255, 0.92);
+          backdrop-filter: blur(10px);
+          border-bottom: 1px solid var(--border-subtle);
+      }
+      .top-bar-inner {
+          max-width: 1120px;
           margin: 0 auto;
-      }
-      .content-box {
-          background: white;
-          padding: 40px 30px;
-          border-radius: 12px;
-          box-shadow: 0 4px 20px rgba(0,0,0,0.08);
-          margin-top: 5vh;
-      }
-      h1 {
-          color: #5d7aa9;
-          font-size: 1.8em;
-          margin-top: 0;
+          padding: 0 20px;
+          height: 58px;
           display: flex;
           align-items: center;
-          gap: 10px;
-          border-bottom: 2px solid #f0f0f0;
-          padding-bottom: 15px;
+          justify-content: space-between;
+          gap: 16px;
       }
-      h2 {
-          color: #444;
-          font-size: 1.3em;
-          margin-top: 30px;
+      .brand-mark {
+          display: inline-flex;
+          align-items: center;
+          gap: 10px;
+          text-decoration: none;
+          color: var(--brand);
+          font-weight: 700;
+          font-size: 1em;
+          white-space: nowrap;
+      }
+      .top-nav-links {
+          display: flex;
+          align-items: center;
+          gap: 20px;
+      }
+      .top-nav-link {
+          color: var(--ink-secondary);
+          text-decoration: none;
+          font-size: 0.9em;
+          font-weight: 600;
+          white-space: nowrap;
+          padding: 10px 2px;
+      }
+      .top-nav-link:hover { color: var(--brand); }
+      .btn-top-back {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          min-height: 40px;
+          padding: 0 16px;
+          border-radius: 10px;
+          background: var(--brand);
+          color: #FFFFFF;
+          text-decoration: none;
+          font-size: 0.88em;
+          font-weight: 600;
+          white-space: nowrap;
+          transition: background 0.15s ease;
+      }
+      .btn-top-back:hover { background: var(--brand-hover); }
+
+      /* Main Page Container */
+      .page-wrap {
+          max-width: 1120px;
+          margin: 0 auto;
+          padding: 28px 20px 64px 20px;
+      }
+
+      .hero-intro {
+          margin-bottom: 28px;
+      }
+      .hero-kicker {
+          font-size: 0.78em;
+          font-weight: 700;
+          letter-spacing: 0.08em;
+          text-transform: uppercase;
+          color: var(--brand);
+          margin-bottom: 6px;
+      }
+      .hero-title {
+          font-family: 'Fraunces', Georgia, serif;
+          font-size: clamp(1.75rem, 3.2vw, 2.35rem);
+          font-weight: 700;
+          line-height: 1.18;
+          color: var(--ink-primary);
+          margin: 0 0 10px 0;
+          text-wrap: balance;
+      }
+      .hero-desc {
+          font-size: 1rem;
+          line-height: 1.6;
+          color: var(--ink-secondary);
+          max-width: 66ch;
+          margin: 0;
+      }
+
+      /* 2-Column Tutorial Studio Grid */
+      .tutorial-grid {
+          display: grid;
+          grid-template-columns: minmax(0, 1.15fr) minmax(320px, 410px);
+          gap: 28px;
+          align-items: start;
+      }
+
+      .panel-surface {
+          background: var(--bg-surface);
+          border: 1px solid var(--border-subtle);
+          border-radius: 16px;
+          padding: 22px;
+      }
+
+      .section-heading {
+          font-family: 'Fraunces', Georgia, serif;
+          font-size: 1.3rem;
+          font-weight: 700;
+          color: var(--ink-primary);
+          margin: 0 0 4px 0;
+      }
+      .section-sub {
+          font-size: 0.9em;
+          color: var(--ink-muted);
+          margin: 0 0 16px 0;
+          line-height: 1.5;
+      }
+
+      /* Tutorial Selector List */
+      .tut-selector-list {
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+      }
+      .tut-list-card {
+          width: 100%;
+          text-align: left;
+          background: #FFFFFF;
+          border: 1px solid var(--border-subtle);
+          border-radius: 12px;
+          padding: 14px 16px;
+          min-height: 64px;
+          display: flex;
+          align-items: flex-start;
+          gap: 14px;
+          cursor: pointer;
+          font-family: inherit;
+          transition: border-color 0.15s ease, background-color 0.15s ease;
+      }
+      .tut-list-card:hover {
+          border-color: var(--border-strong);
+          background: #FAFBFD;
+      }
+      .tut-list-card.active {
+          border-color: var(--brand);
+          background: var(--brand-soft);
+      }
+      .tut-list-index {
+          font-family: 'Fraunces', Georgia, serif;
+          font-size: 1.15em;
+          font-weight: 700;
+          color: var(--brand);
+          font-variant-numeric: tabular-nums;
+          line-height: 1.3;
+          flex-shrink: 0;
+          width: 26px;
+      }
+      .tut-list-info {
+          flex: 1;
+          min-width: 0;
+      }
+      .tut-list-title {
+          font-size: 0.98em;
+          font-weight: 700;
+          color: var(--ink-primary);
+          margin-bottom: 3px;
+      }
+      .tut-list-summary {
+          font-size: 0.85em;
+          color: var(--ink-secondary);
+          line-height: 1.45;
+          margin-bottom: 6px;
+      }
+      .tut-list-meta {
+          display: flex;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 6px;
+          font-size: 0.78em;
+          color: var(--ink-muted);
+          font-variant-numeric: tabular-nums;
+      }
+      .tut-list-arrow {
+          color: var(--brand);
+          font-size: 22px;
+          margin-top: 2px;
+          flex-shrink: 0;
+      }
+
+      /* Interactive Step Script List */
+      .script-divider {
+          border: 0;
+          border-top: 1px solid var(--border-subtle);
+          margin: 22px 0 18px 0;
+      }
+      .tut-script-steps {
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+      }
+      .tut-script-row {
+          width: 100%;
+          text-align: left;
+          background: transparent;
+          border: 1px solid transparent;
+          border-radius: 10px;
+          padding: 10px 12px;
+          min-height: 48px;
+          display: flex;
+          align-items: flex-start;
+          gap: 12px;
+          cursor: pointer;
+          font-family: inherit;
+          transition: background 0.15s ease, border-color 0.15s ease;
+      }
+      .tut-script-row:hover {
+          background: #F8FAFC;
+          border-color: var(--border-subtle);
+      }
+      .tut-script-row.active {
+          background: var(--brand-soft);
+          border-color: #BFDBFE;
+      }
+      .tut-script-num {
+          width: 26px;
+          height: 26px;
+          border-radius: 50%;
+          background: #E2E8F0;
+          color: var(--ink-primary);
+          font-size: 0.8em;
+          font-weight: 700;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          flex-shrink: 0;
+          margin-top: 1px;
+          font-variant-numeric: tabular-nums;
+      }
+      .tut-script-row.active .tut-script-num {
+          background: var(--brand);
+          color: #FFFFFF;
+      }
+      .tut-script-copy {
+          display: flex;
+          flex-direction: column;
+          gap: 2px;
+          min-width: 0;
+      }
+      .tut-script-kicker {
+          font-size: 0.78em;
+          font-weight: 700;
+          color: var(--brand);
+      }
+      .tut-script-caption {
+          font-size: 0.86em;
+          color: var(--ink-secondary);
+          line-height: 1.45;
+      }
+
+      /* Right Sticky 9:16 Theater Column */
+      .theater-sticky {
+          position: sticky;
+          top: 76px;
+          display: flex;
+          flex-direction: column;
+          gap: 14px;
+      }
+      .theater-card {
+          background: #0F172A;
+          border-radius: 20px;
+          padding: 14px;
+          color: #F8FAFC;
+          border: 1px solid #1E293B;
+      }
+      .theater-top-meta {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 8px;
+          padding: 2px 4px 10px 4px;
+      }
+      .theater-title-mini {
+          font-size: 0.88em;
+          font-weight: 700;
+          color: #F8FAFC;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+      }
+      .voice-select {
+          background: #1E293B;
+          color: #E2E8F0;
+          border: 1px solid #334155;
+          border-radius: 8px;
+          padding: 6px 10px;
+          min-height: 36px;
+          font-size: 0.78em;
+          font-weight: 600;
+          font-family: inherit;
+          cursor: pointer;
+      }
+      .canvas-stage-wrap {
+          position: relative;
+          width: 100%;
+          max-width: 340px;
+          margin: 0 auto;
+          aspect-ratio: 9 / 16;
+          border-radius: 14px;
+          overflow: hidden;
+          background: #0F172A;
+          border: 1px solid #334155;
+      }
+      #tut-video-player {
+          width: 100%;
+          height: 100%;
+          display: block;
+          object-fit: contain;
+          background: #0F172A;
+      }
+      .theater-voice-tag {
+          font-size: 0.78em;
+          font-weight: 600;
+          color: #93C5FD;
+          white-space: nowrap;
+      }
+      .theater-controls {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          margin-top: 12px;
+      }
+      .ctrl-group {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+      }
+      .ctrl-btn {
+          min-width: 44px;
+          min-height: 44px;
+          padding: 0 12px;
+          border-radius: 10px;
+          border: 1px solid #334155;
+          background: #1E293B;
+          color: #F8FAFC;
+          font-family: inherit;
+          font-size: 0.86em;
+          font-weight: 600;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 6px;
+          cursor: pointer;
+          transition: background 0.15s ease;
+      }
+      .ctrl-btn:hover { background: #334155; }
+      .ctrl-btn.primary {
+          background: #2563EB;
+          border-color: #2563EB;
+          padding: 0 16px;
+      }
+      .ctrl-btn.primary:hover { background: #1D4ED8; }
+      .tut-step-dots {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+      }
+      .tut-dot-btn {
+          width: 22px;
+          height: 22px;
+          padding: 0;
+          border: none;
+          background: transparent;
+          cursor: pointer;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+      }
+      .tut-dot-btn::after {
+          content: '';
+          width: 8px;
+          height: 8px;
+          border-radius: 50%;
+          background: #475569;
+          transition: transform 0.15s ease, background 0.15s ease;
+      }
+      .tut-dot-btn.active::after {
+          background: #60A5FA;
+          transform: scale(1.35);
+      }
+
+      /* Status Banner */
+      .tut-status-banner {
+          display: none;
+          align-items: center;
+          gap: 8px;
+          margin-top: 10px;
+          padding: 10px 12px;
+          border-radius: 10px;
+          font-size: 0.82em;
+          font-weight: 500;
+          line-height: 1.4;
+      }
+      .tut-status-banner.info {
+          background: #1E293B;
+          color: #93C5FD;
+          border: 1px solid #334155;
+      }
+      .tut-status-banner.success {
+          background: #052E16;
+          color: #86EFAC;
+          border: 1px solid #166534;
+      }
+      .tut-status-banner.error {
+          background: #450A0A;
+          color: #FCA5A5;
+          border: 1px solid #991B1B;
+      }
+
+      /* Export / WhatsApp Action Panel */
+      .export-box {
+          background: var(--bg-surface);
+          border: 1px solid var(--border-subtle);
+          border-radius: 14px;
+          padding: 16px;
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+      }
+      .export-actions {
+          display: flex;
+          gap: 8px;
+          flex-wrap: wrap;
+      }
+      .btn-export-mp4 {
+          flex: 1;
+          min-height: 46px;
+          padding: 0 16px;
+          border-radius: 10px;
+          border: none;
+          background: var(--success);
+          color: #FFFFFF;
+          font-family: inherit;
+          font-size: 0.9em;
+          font-weight: 700;
+          text-decoration: none;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 8px;
+          cursor: pointer;
+          white-space: nowrap;
+          transition: background 0.15s ease;
+      }
+      .btn-export-mp4:hover { background: #166534; }
+
+      .btn-share-mp4 {
+          min-height: 46px;
+          padding: 0 14px;
+          border-radius: 10px;
+          border: 1px solid var(--border-strong);
+          background: #FFFFFF;
+          color: var(--ink-primary);
+          font-family: inherit;
+          font-size: 0.88em;
+          font-weight: 600;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 6px;
+          cursor: pointer;
+          white-space: nowrap;
+      }
+      .btn-share-mp4:hover { background: #F8FAFC; }
+
+      .export-meta-row {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 8px;
+          font-size: 0.8em;
+          color: var(--ink-muted);
+          font-variant-numeric: tabular-nums;
+      }
+
+      /* Install Guide Section (Preserved Android + iPhone Steps) */
+      .install-section {
+          margin-top: 40px;
+      }
+      .install-grid {
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+          gap: 24px;
+          margin-top: 16px;
+      }
+      .install-card {
+          background: var(--bg-surface);
+          border: 1px solid var(--border-subtle);
+          border-radius: 16px;
+          padding: 22px;
+      }
+      .install-card h3 {
+          margin: 0 0 8px 0;
+          font-size: 1.08em;
           display: flex;
           align-items: center;
           gap: 8px;
       }
-      p, li {
-          line-height: 1.6;
-          color: #555;
-          font-size: 1.05em;
-      }
-      .instruction-list {
-          list-style: none;
-          padding: 0;
-      }
-      .instruction-list li {
-          margin-bottom: 15px;
-          padding: 12px 15px;
-          background: #f9f9f9;
-          border-radius: 8px;
-          border-left: 4px solid #5d7aa9;
+      .install-card p {
+          margin: 0 0 14px 0;
+          font-size: 0.92em;
+          color: var(--ink-secondary);
+          line-height: 1.55;
       }
       .video-container {
           position: relative;
           width: 100%;
-          max-width: 315px; /* Shorts aspect ratio */
-          margin: 20px auto;
+          max-width: 280px;
+          margin: 14px auto 0 auto;
           border-radius: 12px;
           overflow: hidden;
-          box-shadow: 0 4px 15px rgba(0,0,0,0.1);
+          border: 1px solid var(--border-subtle);
       }
       .video-container iframe {
           width: 100%;
-          aspect-ratio: 9/16;
+          aspect-ratio: 9 / 16;
           border: none;
+          display: block;
       }
-      .guide-image {
-          width: 100%;
-          max-width: 100%;
-          border-radius: 8px;
-          margin: 15px 0;
-          box-shadow: 0 2px 10px rgba(0,0,0,0.1);
-          border: 1px solid #ddd;
-          background-color: #f0f0f0;
-          min-height: 100px;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          color: #999;
-      }
-      .tip-box {
-          background: #eaf1fa;
-          padding: 15px;
-          border-radius: 8px;
-          margin-top: 30px;
-          border: 1px solid #c2d5ed;
-          display: flex;
-          gap: 12px;
-          align-items: flex-start;
-      }
-      .tip-box p {
+      .step-list {
+          list-style: none;
+          padding: 0;
           margin: 0;
-          color: #3b5b8c;
-      }
-      .btn-back {
-          display: inline-flex;
-          align-items: center;
-          justify-content: center;
-          gap: 8px;
-          width: 100%;
-          padding: 14px;
-          margin-top: 30px;
-          background-color: #5d7aa9;
-          color: white;
-          border: none;
-          border-radius: 8px;
-          font-weight: 600;
-          font-size: 1.1em;
-          cursor: pointer;
-          transition: background-color 0.3s;
-          text-decoration: none;
-          box-sizing: border-box;
-      }
-      .btn-back:hover {
-          background-color: #4a638b;
-      }
-      @media (max-width: 600px) {
-          .content-box {
-              padding: 25px 20px;
-              margin-top: 2vh;
-          }
-      }
-
-      /* Animated Tutorial Player Styles */
-      .tutorial-player-wrapper {
-          max-width: 350px;
-          margin: 22px auto;
-          background: #1e293b;
-          border-radius: 22px;
-          padding: 12px;
-          box-shadow: 0 12px 30px rgba(0, 0, 0, 0.18);
-          color: #fff;
-          user-select: none;
-      }
-      .tutorial-phone-screen {
-          background: #f4f6f8;
-          color: #333;
-          border-radius: 14px;
-          overflow: hidden;
-          position: relative;
-          height: 410px;
           display: flex;
           flex-direction: column;
-          border: 1px solid #334155;
+          gap: 10px;
       }
-      .tut-app-header {
-          background: #5d7aa9;
-          color: #fff;
-          padding: 10px 14px;
-          font-weight: 700;
-          font-size: 0.88em;
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-      }
-      .tut-app-tabs {
-          display: flex;
-          background: #fff;
-          border-bottom: 1px solid #e5e7eb;
-          font-size: 0.72em;
-          font-weight: 600;
-          color: #777;
-      }
-      .tut-app-tab {
-          flex: 1;
-          text-align: center;
-          padding: 8px 2px;
-      }
-      .tut-app-tab.active {
-          color: #5d7aa9;
-          border-bottom: 2px solid #5d7aa9;
-      }
-      .tut-viewport-body {
-          flex: 1;
-          padding: 12px;
-          position: relative;
-          overflow: hidden;
-          font-size: 0.82em;
-      }
-      .tut-banner {
-          background: #fff8e6;
-          border: 1px solid #ffd88a;
-          border-left: 4px solid #f59f00;
-          border-radius: 8px;
-          padding: 9px 10px;
-          margin-bottom: 10px;
-          font-size: 0.88em;
-          transition: all 0.35s ease;
-      }
-      .tut-shift-card {
-          background: #fff;
-          border-radius: 9px;
-          padding: 12px;
-          border: 1px solid #e5e7eb;
-          border-left: 4px solid #f59f00;
-          box-shadow: 0 2px 6px rgba(0,0,0,0.04);
-          transition: all 0.35s ease;
-      }
-      .tut-shift-card.completed {
-          border-left-color: #28a745;
-      }
-      .tut-btn-primary {
-          margin-top: 10px;
-          width: 100%;
-          padding: 8px 10px;
-          border-radius: 6px;
-          border: none;
-          background: #5d7aa9;
-          color: #fff;
-          font-weight: 600;
-          font-size: 0.92em;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          gap: 5px;
-          transition: transform 0.2s, background 0.2s;
-      }
-      .tut-btn-primary.pulse-highlight {
-          box-shadow: 0 0 0 3px rgba(93, 122, 169, 0.35);
-      }
-      /* Simulated Modal Overlay inside Phone */
-      .tut-modal-overlay {
-          position: absolute;
-          inset: 0;
-          background: rgba(0, 0, 0, 0.55);
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          padding: 12px;
-          opacity: 0;
-          pointer-events: none;
-          transition: opacity 0.35s ease;
-          z-index: 5;
-      }
-      .tut-modal-overlay.visible {
-          opacity: 1;
-      }
-      .tut-modal-card {
-          background: #fff;
-          width: 100%;
-          border-radius: 12px;
-          padding: 14px;
-          box-shadow: 0 10px 25px rgba(0,0,0,0.25);
-          transform: translateY(12px) scale(0.96);
-          transition: transform 0.35s ease;
-      }
-      .tut-modal-overlay.visible .tut-modal-card {
-          transform: translateY(0) scale(1);
-      }
-      .tut-input-box {
-          width: 100%;
-          padding: 7px 9px;
-          border: 1.5px solid #d1d5db;
-          border-radius: 6px;
-          box-sizing: border-box;
-          font-size: 0.95em;
-          background: #fff;
-          color: #111;
-          min-height: 30px;
-          transition: border-color 0.25s, box-shadow 0.25s;
-      }
-      .tut-input-box.active-field {
-          border-color: #5d7aa9;
-          box-shadow: 0 0 0 3px rgba(93, 122, 169, 0.22);
-      }
-      /* Animated Finger Pointer */
-      .tut-pointer {
-          position: absolute;
-          width: 28px;
-          height: 28px;
-          border-radius: 50%;
-          background: rgba(245, 159, 0, 0.35);
-          border: 2px solid #f59f00;
-          pointer-events: none;
-          z-index: 10;
-          opacity: 0;
-          transform: translate(-50%, -50%) scale(1);
-          transition: top 0.5s ease, left 0.5s ease, opacity 0.25s ease, transform 0.2s ease;
-      }
-      .tut-pointer.tapping {
-          transform: translate(-50%, -50%) scale(0.75);
-          background: rgba(245, 159, 0, 0.65);
-      }
-      .tut-caption-box {
-          padding: 12px 10px 8px 10px;
-          min-height: 68px;
-          display: flex;
-          flex-direction: column;
-          justify-content: center;
-      }
-      .tut-step-badge {
-          font-size: 0.75em;
-          text-transform: uppercase;
-          letter-spacing: 0.6px;
-          color: #93c5fd;
-          font-weight: 700;
-          margin-bottom: 3px;
-      }
-      .tut-caption-text {
+      .step-list li {
+          padding: 12px 14px;
+          background: #F8FAFC;
+          border: 1px solid var(--border-subtle);
+          border-radius: 10px;
           font-size: 0.9em;
-          line-height: 1.4;
-          color: #f8fafc;
-          margin: 0;
+          color: var(--ink-secondary);
+          line-height: 1.5;
       }
-      .tut-progress-track {
-          height: 4px;
-          background: #334155;
-          border-radius: 2px;
-          overflow: hidden;
-          margin: 6px 10px 10px 10px;
+      .step-list li strong { color: var(--ink-primary); }
+
+      .footer-cta {
+          margin-top: 32px;
+          text-align: center;
       }
-      .tut-progress-bar {
-          height: 100%;
-          background: #60a5fa;
-          width: 25%;
-          transition: width 0.3s linear;
-      }
-      .tut-controls {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          padding: 0 6px 2px 6px;
-          gap: 8px;
-      }
-      .tut-ctrl-btn {
-          background: #334155;
-          color: #fff;
-          border: none;
-          border-radius: 8px;
-          padding: 6px 10px;
-          font-size: 0.82em;
-          font-weight: 600;
-          cursor: pointer;
+      .btn-return-main {
           display: inline-flex;
           align-items: center;
-          gap: 4px;
-          transition: background 0.2s;
+          justify-content: center;
+          gap: 8px;
+          min-height: 48px;
+          padding: 0 28px;
+          border-radius: 12px;
+          background: var(--brand);
+          color: #FFFFFF;
+          text-decoration: none;
+          font-weight: 700;
+          font-size: 0.96em;
       }
-      .tut-ctrl-btn:hover {
-          background: #475569;
+      .btn-return-main:hover { background: var(--brand-hover); }
+
+      @media (max-width: 880px) {
+          .tutorial-grid {
+              grid-template-columns: 1fr;
+          }
+          .theater-sticky {
+              position: static;
+              order: -1;
+          }
+          .top-nav-links { display: none; }
       }
-      .tut-dots {
-          display: flex;
-          gap: 6px;
-          align-items: center;
-      }
-      .tut-dot {
-          width: 9px;
-          height: 9px;
-          border-radius: 50%;
-          background: #475569;
-          cursor: pointer;
-          transition: all 0.2s;
-      }
-      .tut-dot.active {
-          background: #60a5fa;
-          transform: scale(1.25);
+      @media (max-width: 520px) {
+          .page-wrap { padding: 20px 14px 48px 14px; }
+          .panel-surface, .install-card { padding: 16px; }
       }
   </style>
 </head>
 <body>
 
-  <div class="app-container">
-      <div class="content-box">
-          <h1><span class="material-symbols-outlined">rocket_launch</span> Cómo comenzar a usar la App</h1>
-
-          <h2>Paso 1. Obtén tus credenciales</h2>
-          <p>Consigue tu <strong>nombre de usuario</strong> y <strong>contraseña</strong> de uno de los encargados de la PPAM.</p>
-
-          <h2>Paso 2. Instala la APP</h2>
-
-          <div style="margin-top: 25px;">
-              <h3 style="color:#28a745; margin-bottom: 5px; display:flex; align-items:center; gap:5px;"><span class="material-symbols-outlined">android</span> Si tienes Android:</h3>
-              <p>Mira el siguiente video para aprender cómo instalarla:</p>
-              <div class="video-container">
-                  <iframe src="https://www.youtube.com/embed/bN6Wl7QVpZo" title="Instalación en Android" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
-              </div>
-          </div>
-
-          <div style="margin-top: 35px;">
-              <h3 style="color:#007aff; margin-bottom: 5px; display:flex; align-items:center; gap:5px;"><span class="material-symbols-outlined">phone_iphone</span> Si tienes iPhone:</h3>
-              <p>Sigue estas instrucciones paso a paso:</p>
-              <p>Presiona el enlace: <a href="https://ppam-enc.org" style="color: #5d7aa9; font-weight:bold;">ppam-enc.org</a> y luego:</p>
-
-              <ul class="instruction-list">
-                  <li>🧭 Toca el ícono de la brújula abajo a la derecha para salir de WhatsApp y abrir Safari.</li>
-                  <li>📤 Toca el botón de Compartir (el cuadrado con la flecha hacia arriba) en la parte de abajo.</li>
-                  <li>➕ Desliza el menú hacia abajo y elige <strong>"Agregar a inicio"</strong>.</li>
-                  <li>✅ Confirma tocando <strong>"Agregar"</strong> arriba a la derecha.</li>
-              </ul>
-              <p>¡Y listo! 🎉 La app aparecerá junto a tus otras aplicaciones en tu pantalla de inicio.</p>
-          </div>
-
-          <h2>Paso 3. Entra y Configura la aplicación</h2>
-
-          <p>Entra con tus credenciales. Luego, ve a la pestaña <strong>"Mi Horario Semanal"</strong> y escoge tus turnos disponibles (escoge todas las ubicaciones que encajen con tu horario). Y presiona guardar.</p>
-
-          <img src="Horario Semanal.jpeg" alt="Ejemplo de Mi Horario Semanal" class="guide-image" onerror="this.style.display='none'">
-
-          <p>Luego entra en <strong>"Mi Perfil"</strong> y llena toda la información que te aplique.</p>
-
-          <img src="Perfil.jpeg" alt="Ejemplo de Mi Perfil" class="guide-image" onerror="this.style.display='none'">
-
-          <h2>Paso 4. Completa tu Informe de Turno</h2>
-          <p>Al finalizar cada turno, en la pestaña <strong>"Mis Turnos"</strong> aparecerá el botón para enviar un breve <strong>Informe de Turno</strong> con la cantidad de interacciones y cualquier experiencia positiva. Mira cómo funciona aquí:</p>
-
-          <!-- Animated Tutorial Player -->
-          <div class="tutorial-player-wrapper" id="informe-tutorial-player">
-              <div class="tutorial-phone-screen">
-                  <div class="tut-app-header">
-                      <span>PPAM | Juan Pérez</span>
-                      <span class="material-symbols-outlined" style="font-size: 16px;">calendar_month</span>
-                  </div>
-                  <div class="tut-app-tabs">
-                      <div class="tut-app-tab active">Mis Turnos</div>
-                      <div class="tut-app-tab">Libres</div>
-                      <div class="tut-app-tab">Mi Horario</div>
-                      <div class="tut-app-tab">Perfil</div>
-                  </div>
-
-                  <div class="tut-viewport-body">
-                      <!-- Pending Banner -->
-                      <div class="tut-banner" id="tut-pending-banner">
-                          <div style="font-weight: 700; color: #92400e; margin-bottom: 2px; display: flex; align-items: center; gap: 4px;">
-                              <span class="material-symbols-outlined" style="font-size: 15px; color: #d97706;">assignment_late</span>
-                              Tienes 1 informe pendiente
-                          </div>
-                          <div style="color: #78350f; font-size: 0.9em;">Comparte cuántas interacciones tuvieron en tu turno.</div>
-                      </div>
-
-                      <div style="font-weight: 700; color: #444; margin: 8px 0 6px 0; display: flex; align-items: center; gap: 4px; font-size: 0.92em;">
-                          <span class="material-symbols-outlined" style="font-size: 16px; color: #5d7aa9;">task_alt</span>
-                          Turnos Recién Finalizados
-                      </div>
-
-                      <!-- Finished Shift Card -->
-                      <div class="tut-shift-card" id="tut-shift-card">
-                          <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #f0f0f0; padding-bottom: 6px; margin-bottom: 6px;">
-                              <strong style="color: #333;">Miércoles 21 de Octubre</strong>
-                              <span style="background: #f4f6f8; padding: 2px 6px; border-radius: 4px; color: #666; font-size: 0.85em;">08:00 - 10:00</span>
-                          </div>
-                          <div style="color: #444; margin-bottom: 4px;">📍 <strong>Costanera</strong></div>
-                          <div style="color: #666; font-size: 0.92em;">👥 Con: Carlos Gómez</div>
-
-                          <!-- Sent Summary (Visible in Step 4) -->
-                          <div id="tut-sent-badge" style="display: none; background: #f0f9f2; border: 1px solid #c3e6cb; border-radius: 6px; padding: 8px; margin-top: 8px; color: #155724; font-size: 0.9em;">
-                              <div style="font-weight: 700; display: flex; align-items: center; gap: 4px;">
-                                  <span class="material-symbols-outlined" style="font-size: 15px; color: #28a745;">check_circle</span>
-                                  Informe enviado • Interacciones: 4
-                              </div>
-                              <div style="font-style: italic; margin-top: 3px; color: #2d5738;">"Una señora pidió información sobre el curso bíblico."</div>
-                          </div>
-
-                          <button type="button" class="tut-btn-primary" id="tut-card-btn">
-                              <span class="material-symbols-outlined" style="font-size: 15px;" id="tut-card-btn-icon">assignment</span>
-                              <span id="tut-card-btn-text">Completar Informe de Turno</span>
-                          </button>
-                      </div>
-
-                      <!-- Simulated Informe Modal -->
-                      <div class="tut-modal-overlay" id="tut-modal-overlay">
-                          <div class="tut-modal-card">
-                              <div style="font-weight: 700; color: #2c5282; font-size: 1.05em; margin-bottom: 8px; display: flex; align-items: center; gap: 5px;">
-                                  <span class="material-symbols-outlined" style="font-size: 17px; color: #5d7aa9;">assignment</span>
-                                  Informe de Turno
-                              </div>
-                              <div style="background: #f4f7fb; border: 1px solid #dce4ee; border-radius: 6px; padding: 6px 8px; margin-bottom: 10px; font-size: 0.85em; color: #333;">
-                                  <div><strong>Fecha:</strong> Miércoles 21 (08:00 - 10:00)</div>
-                                  <div><strong>Ubicación:</strong> Costanera</div>
-                              </div>
-
-                              <div style="margin-bottom: 10px;">
-                                  <label style="display: block; font-weight: 600; font-size: 0.86em; color: #444; margin-bottom: 4px;">¿Cuántas interacciones tuvieron?</label>
-                                  <div class="tut-input-box" id="tut-input-interactions">0</div>
-                              </div>
-
-                              <div style="margin-bottom: 12px;">
-                                  <label style="display: block; font-weight: 600; font-size: 0.86em; color: #444; margin-bottom: 4px;">Comentarios o experiencias positivas</label>
-                                  <div class="tut-input-box" id="tut-input-comments" style="min-height: 54px; font-size: 0.88em; color: #555;"></div>
-                              </div>
-
-                              <button type="button" id="tut-save-btn" style="width: 100%; padding: 8px; border: none; border-radius: 6px; background: #28a745; color: #fff; font-weight: 700; font-size: 0.92em; display: flex; align-items: center; justify-content: center; gap: 5px;">
-                                  <span class="material-symbols-outlined" style="font-size: 16px;">check_circle</span>
-                                  Guardar Informe
-                              </button>
-                          </div>
-                      </div>
-
-                      <!-- Animated Finger Tap Pointer -->
-                      <div class="tut-pointer" id="tut-pointer"></div>
-                  </div>
-              </div>
-
-              <!-- Captions -->
-              <div class="tut-caption-box">
-                  <div class="tut-step-badge" id="tut-step-label">Paso 1 de 4 • Al finalizar tu turno</div>
-                  <p class="tut-caption-text" id="tut-caption-text">Cuando tu turno termina, entra a "Mis Turnos" y toca el botón "Completar Informe de Turno".</p>
-              </div>
-
-              <!-- Progress Bar -->
-              <div class="tut-progress-track">
-                  <div class="tut-progress-bar" id="tut-progress-bar"></div>
-              </div>
-
-              <!-- Player Controls -->
-              <div class="tut-controls">
-                  <div style="display: flex; gap: 6px;">
-                      <button type="button" class="tut-ctrl-btn" onclick="prevTutStep()" title="Paso anterior">
-                          <span class="material-symbols-outlined" style="font-size: 17px;">skip_previous</span>
-                      </button>
-                      <button type="button" class="tut-ctrl-btn" id="tut-play-pause-btn" onclick="toggleTutPlay()">
-                          <span class="material-symbols-outlined" style="font-size: 17px;" id="tut-play-icon">pause</span>
-                          <span id="tut-play-label">Pausa</span>
-                      </button>
-                      <button type="button" class="tut-ctrl-btn" onclick="nextTutStep()" title="Siguiente paso">
-                          <span class="material-symbols-outlined" style="font-size: 17px;">skip_next</span>
-                      </button>
-                  </div>
-                  <div class="tut-dots">
-                      <div class="tut-dot active" onclick="goToTutStep(0)"></div>
-                      <div class="tut-dot" onclick="goToTutStep(1)"></div>
-                      <div class="tut-dot" onclick="goToTutStep(2)"></div>
-                      <div class="tut-dot" onclick="goToTutStep(3)"></div>
-                  </div>
-              </div>
-          </div>
-
-          <div class="tip-box">
-              <span class="material-symbols-outlined" style="color:#f59f00; font-size: 28px;">tips_and_updates</span>
-              <div>
-                  <strong>Recomendación:</strong>
-                  <p>Activa las <strong>notificaciones push</strong> o ingresa tu <strong>e-mail</strong> bajo perfil para poder recibir notificaciones sobre nuevas asignaciones o cambios.</p>
-              </div>
-          </div>
-
-          <p style="text-align: center; font-size: 1.2em; font-weight: bold; color: #5d7aa9; margin-top: 30px;">¡Muchas gracias!</p>
-
-          <a href="index.html" class="btn-back">
-              <span class="material-symbols-outlined">arrow_back</span> Volver al Inicio de Sesión
+  <header class="top-bar">
+      <div class="top-bar-inner">
+          <a href="index.html" class="brand-mark">
+              <span class="material-symbols-outlined">menu_book</span>
+              <span>PPAM Encarnación</span>
+          </a>
+          <nav class="top-nav-links" aria-label="Secciones de ayuda">
+              <a href="#tutoriales" class="top-nav-link">Video Tutoriales</a>
+              <a href="#instalar" class="top-nav-link">Instalar la App</a>
+          </nav>
+          <a href="index.html" class="btn-top-back">
+              <span class="material-symbols-outlined" style="font-size: 18px;">arrow_back</span>
+              <span>Volver a la App</span>
           </a>
       </div>
-  </div>
+  </header>
 
-  <script>
-      (function() {
-          let currentStep = 0;
-          let isPlaying = true;
-          let stepTimer = null;
-          let subTimers = [];
+  <main class="page-wrap">
+      <section class="hero-intro" id="tutoriales">
+          <div class="hero-kicker">Guía para Publicadores</div>
+          <h1 class="hero-title">Video Tutoriales en Español</h1>
+          <p class="hero-desc">
+              Mirá cada guía paso a paso con voz en español o descargala en formato vertical (9:16) lista para compartir al instante por WhatsApp.
+          </p>
+      </section>
 
-          const stepsMeta = [
-              {
-                  badge: "Paso 1 de 4 • Al terminar tu turno",
-                  caption: "Cuando tu turno termina, ve a \"Mis Turnos\" y presiona \"Completar Informe de Turno\"."
-              },
-              {
-                  badge: "Paso 2 de 4 • Cantidad de interacciones",
-                  caption: "Escribe cuántas conversaciones o personas se acercaron al exhibidor durante el turno."
-              },
-              {
-                  badge: "Paso 3 de 4 • Experiencias positivas",
-                  caption: "Opcionalmente, escribe un comentario o comparte alguna bonita experiencia del turno."
-              },
-              {
-                  badge: "Paso 4 de 4 • Guardar y listo",
-                  caption: "Toca \"Guardar Informe\". ¡Tu turno quedará marcado en verde como enviado!"
-              }
-          ];
+      <section class="tutorial-grid" aria-label="Biblioteca de tutoriales">
+          <!-- Left: 4 Tutorials Selector + Interactive Step Checklist -->
+          <div class="panel-surface">
+              <h2 class="section-heading">Elegí un tutorial</h2>
+              <p class="section-sub">Cuatro videos breves sobre todo lo que necesitás para usar la app día a día.</p>
 
-          function clearSubTimers() {
-              subTimers.forEach(t => clearTimeout(t));
-              subTimers = [];
-          }
+              <div id="tut-selector-list" class="tut-selector-list"></div>
 
-          function renderStep(stepIndex) {
-              clearSubTimers();
-              currentStep = stepIndex;
+              <hr class="script-divider">
 
-              const modal = document.getElementById('tut-modal-overlay');
-              const banner = document.getElementById('tut-pending-banner');
-              const shiftCard = document.getElementById('tut-shift-card');
-              const sentBadge = document.getElementById('tut-sent-badge');
-              const cardBtn = document.getElementById('tut-card-btn');
-              const cardBtnIcon = document.getElementById('tut-card-btn-icon');
-              const cardBtnText = document.getElementById('tut-card-btn-text');
-              const inputInter = document.getElementById('tut-input-interactions');
-              const inputComm = document.getElementById('tut-input-comments');
-              const saveBtn = document.getElementById('tut-save-btn');
-              const pointer = document.getElementById('tut-pointer');
+              <h3 style="margin: 0 0 4px 0; font-size: 1em; font-weight: 700; color: var(--ink-primary);">Pasos de este video</h3>
+              <p style="margin: 0 0 12px 0; font-size: 0.84em; color: var(--ink-muted);">Tocá cualquier paso para saltar directamente a ese momento.</p>
+              <div id="tut-script-steps" class="tut-script-steps"></div>
+          </div>
 
-              document.getElementById('tut-step-label').innerText = stepsMeta[stepIndex].badge;
-              document.getElementById('tut-caption-text').innerText = stepsMeta[stepIndex].caption;
-              document.getElementById('tut-progress-bar').style.width = ((stepIndex + 1) * 25) + '%';
+          <!-- Right: 9:16 Native Video Player + Instant WhatsApp MP4 Download -->
+          <aside class="theater-sticky">
+              <div class="theater-card">
+                  <div class="theater-top-meta">
+                      <div id="tut-stage-title" class="theater-title-mini">Primeros Pasos en la App</div>
+                      <span class="theater-voice-tag">MP4 · 9:16</span>
+                  </div>
 
-              document.querySelectorAll('.tut-dot').forEach((d, idx) => {
-                  d.classList.toggle('active', idx === stepIndex);
-              });
+                  <div class="canvas-stage-wrap">
+                      <video id="tut-video-player" controls playsinline preload="metadata"></video>
+                  </div>
 
-              // Reset defaults
-              inputInter.classList.remove('active-field');
-              inputComm.classList.remove('active-field');
-              cardBtn.classList.remove('pulse-highlight');
-              saveBtn.style.transform = 'scale(1)';
-              pointer.classList.remove('tapping');
-              pointer.style.opacity = '0';
+                  <div class="theater-controls">
+                      <div class="ctrl-group">
+                          <button type="button" class="ctrl-btn" onclick="window.ppamTutorials.prevStep()" aria-label="Paso anterior" title="Paso anterior">
+                              <span class="material-symbols-outlined" style="font-size: 20px;">skip_previous</span>
+                          </button>
+                          <button type="button" class="ctrl-btn primary" onclick="window.ppamTutorials.togglePlay()">
+                              <span id="tut-play-icon" class="material-symbols-outlined" style="font-size: 20px;">play_arrow</span>
+                              <span id="tut-play-label">Reproducir</span>
+                          </button>
+                          <button type="button" class="ctrl-btn" onclick="window.ppamTutorials.nextStep()" aria-label="Siguiente paso" title="Siguiente paso">
+                              <span class="material-symbols-outlined" style="font-size: 20px;">skip_next</span>
+                          </button>
+                      </div>
+                      <div id="tut-step-dots" class="tut-step-dots"></div>
+                  </div>
 
-              if (stepIndex === 0) {
-                  modal.classList.remove('visible');
-                  banner.style.display = 'block';
-                  shiftCard.classList.remove('completed');
-                  sentBadge.style.display = 'none';
-                  cardBtn.style.background = '#5d7aa9';
-                  cardBtn.style.color = '#fff';
-                  cardBtnIcon.innerText = 'assignment';
-                  cardBtnText.innerText = 'Completar Informe de Turno';
-                  cardBtn.classList.add('pulse-highlight');
+                  <div id="tut-status-banner" class="tut-status-banner info" role="status" aria-live="polite"></div>
+              </div>
 
-                  subTimers.push(setTimeout(() => {
-                      pointer.style.top = '232px';
-                      pointer.style.left = '50%';
-                      pointer.style.opacity = '1';
-                  }, 500));
+              <div class="export-box">
+                  <div class="export-actions">
+                      <a id="tut-btn-download" class="btn-export-mp4" href="public/tutorials/videos/ppam-tutorial-primeros-pasos.mp4" download="ppam-tutorial-primeros-pasos.mp4">
+                          <span class="material-symbols-outlined" style="font-size: 20px;">download</span>
+                          <span id="tut-download-label">Descargar MP4 (WhatsApp)</span>
+                      </a>
+                      <button type="button" class="btn-share-mp4" onclick="window.ppamTutorials.shareCurrentTutorial()" title="Compartir por WhatsApp">
+                          <span class="material-symbols-outlined" style="font-size: 19px;">share</span>
+                          <span>Compartir</span>
+                      </button>
+                  </div>
+                  <div class="export-meta-row">
+                      <span id="tut-direct-mp4-meta">9:16 H.264 · Listo para WhatsApp</span>
+                      <span id="tut-active-step-kicker">Paso 1 de 4</span>
+                  </div>
+              </div>
+          </aside>
+      </section>
 
-                  subTimers.push(setTimeout(() => {
-                      pointer.classList.add('tapping');
-                      cardBtn.style.transform = 'scale(0.96)';
-                  }, 2100));
+      <!-- Preserved Installation Guide -->
+      <section class="install-section" id="instalar">
+          <div class="hero-kicker">Instalación en tu Celular</div>
+          <h2 class="section-heading" style="font-size: 1.55rem;">Cómo agregar la App a tu pantalla de inicio</h2>
+          <p class="section-sub">Conseguí primero tu <strong>usuario</strong> y <strong>contraseña temporal</strong> con uno de los encargados de la PPAM, y luego instalá el acceso directo según tu teléfono.</p>
 
-                  subTimers.push(setTimeout(() => {
-                      pointer.classList.remove('tapping');
-                      cardBtn.style.transform = 'scale(1)';
-                  }, 2500));
-              } else if (stepIndex === 1) {
-                  modal.classList.add('visible');
-                  inputInter.innerText = '0';
-                  inputComm.innerText = 'Comparte alguna buena experiencia...';
-                  inputComm.style.color = '#9ca3af';
+          <div class="install-grid">
+              <div class="install-card">
+                  <h3 style="color: #15803D;">
+                      <span class="material-symbols-outlined">android</span>
+                      Si tenés Android
+                  </h3>
+                  <p>Mirá este breve video para instalar el acceso directo en tu pantalla de inicio:</p>
+                  <div class="video-container">
+                      <iframe src="https://www.youtube.com/embed/bN6Wl7QVpZo" title="Instalación en Android" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+                  </div>
+              </div>
 
-                  subTimers.push(setTimeout(() => {
-                      pointer.style.top = '155px';
-                      pointer.style.left = '65%';
-                      pointer.style.opacity = '1';
-                      inputInter.classList.add('active-field');
-                  }, 400));
+              <div class="install-card">
+                  <h3 style="color: #0369A1;">
+                      <span class="material-symbols-outlined">phone_iphone</span>
+                      Si tenés iPhone
+                  </h3>
+                  <p>Abrí el enlace <a href="https://ppam-enc.org" style="color: var(--brand); font-weight: 700;">ppam-enc.org</a> y seguí estos 4 pasos:</p>
+                  <ul class="step-list">
+                      <li><strong>1.</strong> Tocá el ícono de la brújula abajo a la derecha para salir de WhatsApp y abrir <strong>Safari</strong>.</li>
+                      <li><strong>2.</strong> Tocá el botón de <strong>Compartir</strong> (el cuadrado con la flecha hacia arriba) en la parte inferior.</li>
+                      <li><strong>3.</strong> Deslizá el menú hacia abajo y elegí <strong>«Agregar a inicio»</strong>.</li>
+                      <li><strong>4.</strong> Confirmá tocando <strong>«Agregar»</strong> arriba a la derecha.</li>
+                  </ul>
+                  <p style="margin-top: 14px; margin-bottom: 0; font-size: 0.88em; color: var(--brand); font-weight: 600;">
+                      La app aparecerá junto a tus demás aplicaciones con el ícono de PPAM.
+                  </p>
+              </div>
+          </div>
 
-                  subTimers.push(setTimeout(() => {
-                      pointer.classList.add('tapping');
-                      inputInter.innerText = '4';
-                      inputInter.style.fontWeight = '700';
-                      inputInter.style.color = '#2c5282';
-                  }, 1400));
+          <div class="footer-cta">
+              <a href="index.html" class="btn-return-main">
+                  <span class="material-symbols-outlined" style="font-size: 20px;">arrow_back</span>
+                  Volver al Inicio de Sesión
+              </a>
+          </div>
+      </section>
+  </main>
 
-                  subTimers.push(setTimeout(() => {
-                      pointer.classList.remove('tapping');
-                      pointer.style.opacity = '0';
-                  }, 1900));
-              } else if (stepIndex === 2) {
-                  modal.classList.add('visible');
-                  inputInter.innerText = '4';
-                  inputInter.style.fontWeight = '700';
-                  inputInter.style.color = '#2c5282';
-                  inputComm.innerText = '';
-                  inputComm.style.color = '#111';
-                  inputComm.classList.add('active-field');
-
-                  const sampleText = "Una señora pidió información sobre el curso bíblico.";
-                  let charIdx = 0;
-                  function typeNextChar() {
-                      if (charIdx <= sampleText.length) {
-                          inputComm.innerText = sampleText.substring(0, charIdx);
-                          charIdx += 2;
-                          subTimers.push(setTimeout(typeNextChar, 65));
-                      }
-                  }
-                  subTimers.push(setTimeout(typeNextChar, 350));
-              } else if (stepIndex === 3) {
-                  modal.classList.add('visible');
-                  inputInter.innerText = '4';
-                  inputComm.innerText = 'Una señora pidió información sobre el curso bíblico.';
-                  inputComm.style.color = '#111';
-
-                  subTimers.push(setTimeout(() => {
-                      pointer.style.top = '300px';
-                      pointer.style.left = '50%';
-                      pointer.style.opacity = '1';
-                  }, 300));
-
-                  subTimers.push(setTimeout(() => {
-                      pointer.classList.add('tapping');
-                      saveBtn.style.transform = 'scale(0.95)';
-                  }, 1100));
-
-                  subTimers.push(setTimeout(() => {
-                      pointer.classList.remove('tapping');
-                      pointer.style.opacity = '0';
-                      saveBtn.style.transform = 'scale(1)';
-                      modal.classList.remove('visible');
-                      banner.style.display = 'none';
-                      shiftCard.classList.add('completed');
-                      sentBadge.style.display = 'block';
-                      cardBtn.style.background = '#eef2f7';
-                      cardBtn.style.color = '#2c5282';
-                      cardBtnIcon.innerText = 'edit';
-                      cardBtnText.innerText = 'Ver / Editar Informe';
-                  }, 1600));
-              }
-          }
-
-          function scheduleAutoAdvance() {
-              clearTimeout(stepTimer);
-              if (!isPlaying) return;
-              stepTimer = setTimeout(() => {
-                  const next = (currentStep + 1) % 4;
-                  renderStep(next);
-                  scheduleAutoAdvance();
-              }, 4200);
-          }
-
-          window.goToTutStep = function(idx) {
-              renderStep(idx);
-              scheduleAutoAdvance();
-          };
-
-          window.nextTutStep = function() {
-              renderStep((currentStep + 1) % 4);
-              scheduleAutoAdvance();
-          };
-
-          window.prevTutStep = function() {
-              renderStep((currentStep + 3) % 4);
-              scheduleAutoAdvance();
-          };
-
-          window.toggleTutPlay = function() {
-              isPlaying = !isPlaying;
-              document.getElementById('tut-play-icon').innerText = isPlaying ? 'pause' : 'play_arrow';
-              document.getElementById('tut-play-label').innerText = isPlaying ? 'Pausa' : 'Reproducir';
-              if (isPlaying) {
-                  scheduleAutoAdvance();
-              } else {
-                  clearTimeout(stepTimer);
-              }
-          };
-
-          renderStep(0);
-          scheduleAutoAdvance();
-      })();
-  </script>
+  <script src="tutorials.js?v=4"></script>
 </body>
 </html>

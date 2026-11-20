@@ -1,5 +1,8 @@
 {
   "name": "PPAM | Encarnación",
   "description": "Sistema de programación y gestión de turnos para Predicación Pública en Áreas Metropolitanas (PPAM) en Encarnación.",
-  "requestFramePermissions": []
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

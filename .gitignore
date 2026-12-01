@@ -1,2 +1,22 @@
+# Dependencies
 node_modules/
+functions/node_modules/
+
+# Environment & local secrets (never commit credentials)
+.env
+.env.*
+!.env.example
+functions/.env
+functions/.env.*
 *.local
+
+# Firebase CLI & emulator artifacts
+.firebase/
+firebase-debug.log
+firebase-debug.*.log
+firestore-debug.log
+ui-debug.log
+
+# OS & editor noise
+.DS_Store
+Thumbs.db

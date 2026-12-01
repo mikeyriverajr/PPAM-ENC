@@ -1,3 +1,8 @@
+---
+trigger: always_on
+description: "Firebase ppam-beta project targeting, Node 22 Cloud Functions, and secret/env safety guardrails."
+---
+
 # Firebase Backend & Security Rules (`ppam-beta`)
 
 ## Target Project & Runtime

@@ -1,3 +1,8 @@
+---
+trigger: always_on
+description: "Frontend static architecture, mandatory PWA cache-busting, and PPAM Informes/Boletín conventions."
+---
+
 # Frontend, PWA Caching & Domain Rules
 
 ## Static Architecture & Syntax Verification

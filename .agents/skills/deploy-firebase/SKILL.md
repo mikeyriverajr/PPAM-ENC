@@ -1,6 +1,6 @@
 ---
 name: deploy-firebase
-description: Safely validate and deploy Firebase Cloud Functions, Firestore rules, or Storage rules to ppam-beta from Windows, and inspect live function logs.
+description: "Safely validate and deploy Firebase Cloud Functions, Firestore rules, or Storage rules to ppam-beta from Windows, and inspect live function logs."
 ---
 
 # Deploy Firebase Backend (`ppam-beta`)

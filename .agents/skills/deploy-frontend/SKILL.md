@@ -1,6 +1,6 @@
 ---
 name: deploy-frontend
-description: Safely verify, cache-bust, commit, and push frontend changes to GitHub Pages (ppam-enc.org) from Windows.
+description: "Safely verify, cache-bust, commit, and push frontend changes to GitHub Pages (ppam-enc.org) from Windows."
 ---
 
 # Deploy Frontend to GitHub Pages (`ppam-enc.org`)

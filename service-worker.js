@@ -8,7 +8,7 @@ const messaging = firebase.messaging();
 // ==========================================
 // PWA CACHING LOGIC
 // ==========================================
-const CACHE_NAME = 'ppam-schedule-v22';
+const CACHE_NAME = 'ppam-schedule-v28';
 const ASSETS = [
   './',
   './legacy.html',
@@ -48,27 +48,35 @@ self.addEventListener('activate', (e) => {
   self.clients.claim(); // Take control of all clients immediately
 });
 
-// Fetch: Network First for HTML, Cache First for others
+// Fetch: Network First for HTML/JS/CSS so new deploys show immediately, Cache First for static media
 self.addEventListener('fetch', (e) => {
-  // HTML pages: Try Network first, fall back to Cache
-  if (e.request.mode === 'navigate') {
+  if (e.request.method !== 'GET') return;
+
+  const url = new URL(e.request.url);
+  const isSameOrigin = url.origin === self.location.origin;
+  const isCodeAsset = isSameOrigin && /\.(html|js|css)$/i.test(url.pathname);
+
+  if (e.request.mode === 'navigate' || isCodeAsset) {
     e.respondWith(
       fetch(e.request)
-        .catch(() => {
-          return caches.match(e.request);
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.ok) {
+            const clone = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(e.request, clone));
+          }
+          return networkResponse;
         })
+        .catch(() => caches.match(e.request))
     );
     return;
   }
 
-  // Assets (CSS, JS, Images): Cache first, then Network (to update cache)
+  // Images, icons, and other static assets: Cache first, then Network
   e.respondWith(
     caches.match(e.request).then((cachedResponse) => {
-      // Return cached response if found
       if (cachedResponse) {
         return cachedResponse;
       }
-      // Otherwise fetch from network
       return fetch(e.request);
     })
   );

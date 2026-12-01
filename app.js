@@ -3552,8 +3552,12 @@ function closePublisherHighlightsModal() {
     if (modal) modal.style.display = 'none';
 }
 
-function formatPublisherExpMetaLine(exp) {
-    const parts = [exp.location, exp.dateLabel, exp.authorLabel].filter(p => p && String(p).trim() !== '');
+function formatPublisherExpMetaLine(exp, isAnonymous = false) {
+    let author = exp.authorLabel ? String(exp.authorLabel).trim() : '';
+    if (isAnonymous && author.toLowerCase() === 'publicador ppam') {
+        author = '';
+    }
+    const parts = [exp.location, exp.dateLabel, author].filter(p => p && String(p).trim() !== '');
     return parts.map(p => escapeHtmlPublisherHl(p)).join(' &nbsp;·&nbsp; ');
 }
 
@@ -3635,7 +3639,7 @@ function renderPublisherHighlightsModalBody(monthKey) {
                 <div class="nl-featured-group">
                     ${featuredSectionTitle ? `<div class="nl-section-kicker" style="text-align: center; margin-bottom: 14px;">${escapeHtmlPublisherHl(featuredSectionTitle)}</div>` : ''}
                     ${prominentList.map(exp => {
-                        const metaLine = formatPublisherExpMetaLine(exp);
+                        const metaLine = formatPublisherExpMetaLine(exp, Boolean(snap.anonymousQuotes));
                         return `
                             <div class="nl-lead-story">
                                 ${exp.title ? `<h4 class="nl-lead-title">${escapeHtmlPublisherHl(exp.title)}</h4>` : ''}
@@ -3655,7 +3659,7 @@ function renderPublisherHighlightsModalBody(monthKey) {
                     ${gridHeading ? `<div class="nl-section-kicker" style="margin-bottom: 14px;">${escapeHtmlPublisherHl(gridHeading)}</div>` : ''}
                     <div class="nl-story-grid">
                         ${standardList.map(exp => {
-                            const metaLine = formatPublisherExpMetaLine(exp);
+                            const metaLine = formatPublisherExpMetaLine(exp, Boolean(snap.anonymousQuotes));
                             return `
                                 <article class="nl-story-card">
                                     <div>

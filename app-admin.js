@@ -542,6 +542,15 @@ function getBaseLocationName(name) {
   return name.trim().replace(/[\s\-_#()]*\d+\)?\s*$/, '').trim() || name.trim();
 }
 
+function getReportLocationName(name, fallback = '') {
+  const base = getBaseLocationName(name);
+  return base || fallback;
+}
+
+function getReportLocationKey(name) {
+  return getReportLocationName(name, 'Sin ubicación').toLowerCase();
+}
+
 let allActiveLocationsCache = [];
 
 function buildEquivalentAvailKeysMap(locationsList) {
@@ -2855,11 +2864,20 @@ async function loadShiftReports() {
 
         adminShiftsCache = [];
         const monthsSet = new Set();
-        const locationsSet = new Set();
+        const locationsByKey = {};
+
+        const registerReportLocation = (rawName) => {
+            const baseName = getReportLocationName(rawName);
+            if (!baseName) return;
+            const key = baseName.toLowerCase();
+            if (!locationsByKey[key]) {
+                locationsByKey[key] = baseName;
+            }
+        };
 
         locsSnap.forEach(doc => {
             const l = doc.data();
-            if (l && l.name) locationsSet.add(l.name.trim());
+            if (l && l.name) registerReportLocation(l.name);
         });
 
         shiftsSnap.forEach(doc => {
@@ -2870,7 +2888,7 @@ async function loadShiftReports() {
                 monthsSet.add(d.date.substring(0, 7));
             }
             if (d.location) {
-                locationsSet.add(d.location.trim());
+                registerReportLocation(d.location);
             }
         });
 
@@ -2936,10 +2954,11 @@ async function loadShiftReports() {
 
         const locSelect = document.getElementById('rep-location-filter');
         const currentSelectedLoc = locSelect ? locSelect.value : '';
+        const currentSelectedLocKey = currentSelectedLoc ? getReportLocationName(currentSelectedLoc).toLowerCase() : '';
         if (locSelect) {
             locSelect.innerHTML = '<option value="">Todas las ubicaciones</option>';
-            Array.from(locationsSet).sort((a, b) => a.localeCompare(b)).forEach(locName => {
-                const sel = locName === currentSelectedLoc ? 'selected' : '';
+            Object.values(locationsByKey).sort((a, b) => a.localeCompare(b)).forEach(locName => {
+                const sel = currentSelectedLocKey && locName.toLowerCase() === currentSelectedLocKey ? 'selected' : '';
                 locSelect.innerHTML += `<option value="${locName.replace(/"/g, '&quot;')}" ${sel}>${locName}</option>`;
             });
         }
@@ -2979,11 +2998,14 @@ function renderShiftReports() {
         }
     });
 
+    const locationFilterKey = locationFilter ? getReportLocationName(locationFilter).toLowerCase() : '';
+
     adminShiftsCache.forEach(shift => {
         if (monthFilter && (!shift.date || !shift.date.startsWith(monthFilter))) {
             return;
         }
-        if (locationFilter && (shift.location || '').trim() !== locationFilter) {
+        const shiftBaseLoc = getReportLocationName(shift.location, 'Sin ubicación');
+        if (locationFilterKey && shiftBaseLoc.toLowerCase() !== locationFilterKey) {
             return;
         }
 
@@ -3025,7 +3047,8 @@ function renderShiftReports() {
     // Update KPIs based on submitted reports matching month, location & search query
     const filteredSubmittedForKpi = submittedEntries.filter(entry => {
         if (!searchQuery) return true;
-        const haystack = `${entry.publisherName} ${entry.partnerText} ${entry.shift.location} ${entry.shift.date} ${formatSpanishDate(entry.shift.date)} ${entry.comments}`.toLowerCase();
+        const baseLoc = getReportLocationName(entry.shift.location, 'Ubicación');
+        const haystack = `${entry.publisherName} ${entry.partnerText} ${baseLoc} ${entry.shift.location} ${entry.shift.date} ${formatSpanishDate(entry.shift.date)} ${entry.comments}`.toLowerCase();
         return haystack.includes(searchQuery);
     });
 
@@ -3042,7 +3065,8 @@ function renderShiftReports() {
     if (statusFilter === 'pending') {
         const filteredPending = pendingShifts.filter(item => {
             if (!searchQuery) return true;
-            const haystack = `${item.participantNames} ${item.shift.location} ${item.shift.date} ${formatSpanishDate(item.shift.date)}`.toLowerCase();
+            const baseLoc = getReportLocationName(item.shift.location, 'Ubicación');
+            const haystack = `${item.participantNames} ${baseLoc} ${item.shift.location} ${item.shift.date} ${formatSpanishDate(item.shift.date)}`.toLowerCase();
             return haystack.includes(searchQuery);
         });
 
@@ -3053,12 +3077,13 @@ function renderShiftReports() {
 
         filteredPending.forEach(item => {
             const s = item.shift;
+            const displayLoc = getReportLocationName(s.location, 'Ubicación');
             const card = document.createElement('div');
             card.style.cssText = 'background: white; border: 1px solid #eaeaea; border-left: 5px solid #f59f00; border-radius: 10px; padding: 16px 20px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;';
             card.innerHTML = `
                 <div>
                     <div style="font-weight: 600; color: #333; font-size: 1.05em;">${formatSpanishDate(s.date)} • ${s.time}</div>
-                    <div style="color: #555; font-size: 0.92em; margin-top: 4px;">📍 <strong>${s.location}</strong> &nbsp;|&nbsp; 👥 Asignados: ${item.participantNames}</div>
+                    <div style="color: #555; font-size: 0.92em; margin-top: 4px;">📍 <strong>${displayLoc}</strong> &nbsp;|&nbsp; 👥 Asignados: ${item.participantNames}</div>
                 </div>
                 <span class="badge-warning" style="padding: 6px 12px; font-size: 0.85em;">Sin Informe Aún</span>
             `;
@@ -3120,7 +3145,7 @@ function renderShiftReports() {
                         ${formatSpanishDate(s.date)} <span style="color: #666; font-weight: normal; font-size: 0.9em;">(${s.time})</span>
                     </h4>
                     <div style="margin-top: 5px; font-size: 0.92em; color: #444;">
-                        📍 <strong>${s.location}</strong> &nbsp;•&nbsp; 👤 Reportado por: <strong>${entry.publisherName}</strong> (Con: ${entry.partnerText})
+                        📍 <strong>${getReportLocationName(s.location, 'Ubicación')}</strong> &nbsp;•&nbsp; 👤 Reportado por: <strong>${entry.publisherName}</strong> (Con: ${entry.partnerText})
                     </div>
                 </div>
                 <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
@@ -3164,7 +3189,7 @@ function openAdminEditReportModal(shiftId, pubId) {
     document.getElementById('admin-rep-pub-id').value = pubId;
     document.getElementById('admin-rep-summary').innerHTML = `
         <div><strong>👤 Publicador:</strong> ${pubName} (Con: ${partnerText})</div>
-        <div><strong>📍 Ubicación:</strong> ${shift.location}</div>
+        <div><strong>📍 Ubicación:</strong> ${getReportLocationName(shift.location, 'Ubicación')}</div>
         <div><strong>📅 Turno:</strong> ${formatSpanishDate(shift.date)} (${shift.time})</div>
     `;
 
@@ -3528,10 +3553,11 @@ function computeSingleMonthMetrics(monthKey, mergedByShiftId) {
     const locationMap = {};
 
     const ensureLoc = (locName) => {
-        const key = (locName || 'Sin ubicación').trim();
+        const displayName = getReportLocationName(locName, 'Sin ubicación');
+        const key = displayName.toLowerCase();
         if (!locationMap[key]) {
             locationMap[key] = {
-                location: key,
+                location: displayName,
                 completedShifts: 0,
                 cancelledShifts: 0,
                 pendingShifts: 0,
@@ -3545,6 +3571,7 @@ function computeSingleMonthMetrics(monthKey, mergedByShiftId) {
     adminShiftsCache.forEach(shift => {
         if (!shift.date || !shift.date.startsWith(monthKey)) return;
 
+        const baseLocation = getReportLocationName(shift.location, 'Ubicación');
         const locBucket = ensureLoc(shift.location);
         const realParticipants = (shift.participants || []).filter(id => id && id !== 'Disponible');
         const reportsMap = mergedByShiftId[shift.id] || {};
@@ -3563,7 +3590,7 @@ function computeSingleMonthMetrics(monthKey, mergedByShiftId) {
                     date: shift.date,
                     dateLabel: formatSpanishDate(shift.date),
                     time: shift.time || '',
-                    location: shift.location || 'Ubicación',
+                    location: baseLocation,
                     participantsText: realParticipants.map(id => getPublisherNameById(id)).join(', ')
                 });
             }
@@ -3603,7 +3630,7 @@ function computeSingleMonthMetrics(monthKey, mergedByShiftId) {
                     date: shift.date,
                     dateLabel: formatSpanishDate(shift.date),
                     time: shift.time || '',
-                    location: shift.location || 'Ubicación',
+                    location: baseLocation,
                     interactions: interactions,
                     comments: comments,
                     reportStatus: repStatus
@@ -4153,7 +4180,7 @@ async function addCustomNewsletterExperience(monthKey) {
         comments: 'Escribe aquí la experiencia que deseas compartir en el boletín...',
         location: 'Encarnación',
         dateLabel: formatMonthYearSpanish(monthKey),
-        publisherName: 'Publicador PPAM'
+        publisherName: ''
     };
     rec.starredKeys.push(customKey);
     rec.featuredKeys = featured.length === 0 ? [customKey] : featured;
@@ -4432,7 +4459,7 @@ function getOrderedStarredEntriesForMonth(monthKey, commentEntries, rec) {
             isCustom: true,
             shiftId: '',
             publisherId: '',
-            publisherName: ce.publisherName || 'Publicador PPAM',
+            publisherName: ce.publisherName || '',
             date: '',
             dateLabel: ce.dateLabel || formatMonthYearSpanish(monthKey),
             time: '',
@@ -4453,23 +4480,32 @@ function resolveNewsletterExperience(entry, rec, featuredKeysSet) {
     const edit = (rec.editedExperiences && rec.editedExperiences[entry.starKey]) || null;
     const displayText = (edit && edit.text && edit.text.trim()) ? edit.text.trim() : entry.comments;
     const displayTitle = (edit && edit.title && edit.title.trim()) ? edit.title.trim() : (entry.isCustom && rec.customExperiences[entry.starKey]?.title ? rec.customExperiences[entry.starKey].title : '');
+    const defaultLocation = entry.isCustom
+        ? (entry.location || '')
+        : getReportLocationName(entry.location, '');
     const displayLocation = (edit && typeof edit.locationOverride === 'string' && edit.locationOverride.trim() !== '')
         ? edit.locationOverride.trim()
-        : (entry.location || '');
+        : defaultLocation;
     const displayDateLabel = (edit && typeof edit.dateOverride === 'string' && edit.dateOverride.trim() !== '')
         ? edit.dateOverride.trim()
         : (entry.dateLabel || '');
 
-    let authorLabel = rec.anonymousQuotes ? 'Publicador PPAM' : (entry.publisherName || '');
-    if (edit && edit.authorOverride && edit.authorOverride.trim()) {
-        authorLabel = rec.anonymousQuotes ? 'Publicador PPAM' : edit.authorOverride.trim();
+    const manualAuthor = (edit && typeof edit.authorOverride === 'string') ? edit.authorOverride.trim() : '';
+    let authorLabel = '';
+    if (manualAuthor) {
+        authorLabel = manualAuthor;
+    } else if (entry.isCustom) {
+        const customAuthor = (entry.publisherName || '').trim();
+        authorLabel = (rec.anonymousQuotes && customAuthor.toLowerCase() === 'publicador ppam') ? '' : customAuthor;
+    } else {
+        authorLabel = rec.anonymousQuotes ? '' : (entry.publisherName || '').trim();
     }
 
     const isEdited = !entry.isCustom && Boolean(edit && (
         edit.title ||
         (edit.text && edit.text !== entry.comments) ||
         edit.authorOverride ||
-        (edit.locationOverride && edit.locationOverride !== entry.location) ||
+        (edit.locationOverride && edit.locationOverride !== defaultLocation) ||
         (edit.dateOverride && edit.dateOverride !== entry.dateLabel)
     ));
     const isFeatured = featuredKeysSet ? featuredKeysSet.has(entry.starKey) : false;
@@ -4481,7 +4517,7 @@ function resolveNewsletterExperience(entry, rec, featuredKeysSet) {
         comments: displayText,
         originalComments: entry.comments,
         location: displayLocation,
-        originalLocation: entry.location || '',
+        originalLocation: defaultLocation,
         date: entry.date,
         dateLabel: displayDateLabel,
         originalDateLabel: entry.dateLabel || '',
@@ -4820,7 +4856,7 @@ function renderMonthlyHighlightsStudio() {
                             </div>
                             <div>
                                 <label for="nl-edit-author-${entry.starKey}" style="display: block; font-size: 0.78em; font-weight: 600; color: #475569; margin-bottom: 4px;">Firma / Publicador</label>
-                                <input type="text" id="nl-edit-author-${entry.starKey}" value="${escapeHtmlForHighlights(resolved.authorOverride || (resolved.isCustom ? resolved.authorLabel : ''))}" placeholder="${escapeHtmlForHighlights(entry.publisherName || 'Publicador PPAM')}" class="nl-mini-input">
+                                <input type="text" id="nl-edit-author-${entry.starKey}" value="${escapeHtmlForHighlights(resolved.authorOverride || (resolved.isCustom ? resolved.authorLabel : ''))}" placeholder="${escapeHtmlForHighlights(rec.anonymousQuotes ? 'Opcional: firma manual (vacío = anónimo)' : (entry.publisherName || 'Firma opcional'))}" class="nl-mini-input">
                             </div>
                         </div>
                         <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px;">
@@ -4943,7 +4979,7 @@ function renderMonthlyHighlightsStudio() {
 
             <label style="display: flex; align-items: center; gap: 9px; font-size: 0.86em; color: #334155; font-weight: 500; cursor: pointer;">
                 <input type="checkbox" id="hl-anon-toggle" ${rec.anonymousQuotes ? 'checked' : ''} onchange="handleHighlightsAnonToggleChange()" style="width: 17px; height: 17px; accent-color: #1E3A5F; margin: 0;">
-                <span>Publicar experiencias de forma anónima (mostrar “Publicador PPAM” en lugar del nombre)</span>
+                <span>Publicar experiencias de forma anónima (ocultar el nombre del publicador; las firmas manuales se conservan)</span>
             </label>
 
             <details id="nl-customize-details" class="nl-customize-details" ${prevDetailsOpen ? 'open' : ''}>

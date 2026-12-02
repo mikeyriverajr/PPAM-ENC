@@ -1249,7 +1249,6 @@ async function loadMyShifts() {
     if (publishedHlKeys.length > 0) {
       const latestKey = publishedHlKeys[0];
       const latestSnap = publishedMonthlyHighlightsCache.months[latestKey].snapshot;
-      const expCount = Array.isArray(latestSnap.featuredExperiences) ? latestSnap.featuredExperiences.length : 0;
       const bannerKicker = latestSnap.mastheadRight || `Boletín Mensual · ${latestSnap.monthLabel}`;
       const bannerHeadline = latestSnap.newsletterHeadline || `Boletín de ${latestSnap.monthLabel}`;
       const m0 = Array.isArray(latestSnap.metrics) && latestSnap.metrics[0] ? `${latestSnap.metrics[0].value} ${(latestSnap.metrics[0].label || '').toLowerCase()}`.trim() : `${Number(latestSnap.kpis?.totalInteractions) || 0} interacciones`;
@@ -1258,9 +1257,6 @@ async function loadMyShifts() {
       if (latestSnap.showMetricsBand !== false) {
         if (m0) bannerMetaParts.push(m0);
         if (m1) bannerMetaParts.push(m1);
-      }
-      if (expCount > 0) {
-        bannerMetaParts.push(`${expCount} ${expCount === 1 ? 'experiencia compartida' : 'experiencias compartidas'}`);
       }
       const hlBanner = document.createElement('div');
       hlBanner.style.cssText = 'background: #FBF9F5; border: 1px solid #E5DFD5; border-radius: 10px; padding: 15px 18px; margin-bottom: 18px; display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap;';

@@ -20,9 +20,45 @@ const firebaseConfig = {
 `);
 });
 
+const BLOCKED_PATH_PREFIXES = [
+  '/functions/',
+  '/scripts/',
+  '/tests/',
+  '/.agents/',
+  '/node_modules/'
+];
+const BLOCKED_EXACT_PATHS = new Set([
+  '/server.js',
+  '/package.json',
+  '/package-lock.json',
+  '/bun.lock',
+  '/firestore.rules',
+  '/storage.rules',
+  '/firebase.json',
+  '/GEMINI.md',
+  '/README.md',
+  '/DEPLOY.md',
+  '/ANTIGRAVITY_SETUP.md',
+  '/check_syntax.js',
+  '/check_syntax_admin.js',
+  '/test_parsing.js'
+]);
+
+app.use((req, res, next) => {
+  const cleanPath = (req.path || '').replace(/\\/g, '/');
+  if (BLOCKED_EXACT_PATHS.has(cleanPath) || BLOCKED_PATH_PREFIXES.some(p => cleanPath.startsWith(p))) {
+    return res.status(404).send('Not found');
+  }
+  next();
+});
+
 app.use(express.static(path.join(__dirname)));
 
 app.get('*', (req, res) => {
+  const ext = path.extname(req.path || '');
+  if (ext && ext.toLowerCase() !== '.html') {
+    return res.status(404).send('Not found');
+  }
   res.sendFile(path.join(__dirname, 'index.html'));
 });
 

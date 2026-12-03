@@ -77,17 +77,18 @@ if (typeof window === 'undefined' || !window.PPAM_UNIFIED_APP) {
       try {
         const userDoc = await db.collection('users').doc(user.uid).get();
         const isDbAdmin = userDoc.exists && userDoc.data().role === 'admin';
-        const isOriginalAdmin = !user.email.endsWith('@ppam.app'); 
+        const isOriginalAdmin = user.email && !user.email.endsWith('@ppam.app');
 
         if (isDbAdmin || isOriginalAdmin) {
           const loginSec = document.getElementById('login-section');
           if (loginSec) loginSec.style.display = 'none';
           document.getElementById('dashboard-section').style.display = 'block';
-          if(isDbAdmin) {
-               const pubDoc = await db.collection('publishers').doc(userDoc.data().publisherId).get();
-               if(pubDoc.exists) document.getElementById('admin-header-name').innerText = `| Conectado: ${pubDoc.data().firstName}`;
+          const linkedPubId = userDoc.exists ? userDoc.data().publisherId : null;
+          if (isDbAdmin && linkedPubId) {
+               const pubDoc = await db.collection('publishers').doc(linkedPubId).get();
+               if (pubDoc.exists) document.getElementById('admin-header-name').innerText = `| Conectado: ${pubDoc.data().firstName}`;
           } else {
-               document.getElementById('admin-header-name').innerText = `| Conectado: ${user.email}`;
+               document.getElementById('admin-header-name').innerText = `| Conectado: ${user.email || ''}`;
           }
           await loadPublishers();
           await initDraftListener();
@@ -98,15 +99,36 @@ if (typeof window === 'undefined' || !window.PPAM_UNIFIED_APP) {
         }
       } catch (e) { console.error(e); auth.signOut(); }
     } else {
-      if (typeof draftUnsubscribe === 'function' && draftUnsubscribe) {
-        draftUnsubscribe();
-        draftUnsubscribe = null;
-      }
+      if (typeof cleanupAdminStateOnLogout === 'function') cleanupAdminStateOnLogout();
       const loginSec = document.getElementById('login-section');
       if (loginSec) loginSec.style.display = 'block';
       document.getElementById('dashboard-section').style.display = 'none';
     }
   });
+}
+
+function cleanupAdminStateOnLogout() {
+  if (typeof draftUnsubscribe === 'function' && draftUnsubscribe) {
+    draftUnsubscribe();
+    draftUnsubscribe = null;
+  }
+  draftSchedule = [];
+  allPublishers = [];
+  draftLocMapCache = {};
+  allActiveLocationsCache = [];
+  currentLinkedUserDocId = null;
+  currentAbsences = [];
+  currentViewId = null;
+  currentEditPhotoUrl = '';
+  adminNotifSettingsLoaded = false;
+  adminNotificationSettingsCache = null;
+  monthlyHighlightsLoaded = false;
+  monthlyHighlightsCache = null;
+  const previewContainer = document.getElementById('schedule-preview-container');
+  if (previewContainer) previewContainer.style.display = 'none';
+}
+if (typeof window !== 'undefined') {
+  window.cleanupAdminStateOnLogout = cleanupAdminStateOnLogout;
 }
 
 function toggleAdminPasswordVisibility(inputId, btnEl) {
@@ -130,7 +152,10 @@ function adminLogin() {
     errorDiv.innerText = `Error: Verifica tu usuario o contraseña. (${e.code || e.message})`;
   });
 }
-function logout() { auth.signOut(); }
+function logout() {
+  try { sessionStorage.removeItem('ppam_active_view'); } catch (e) {}
+  auth.signOut();
+}
 
 function switchAdminTab(tabId) {
   document.querySelectorAll('#dashboard-section .tab').forEach(t => t.classList.remove('active'));
@@ -170,11 +195,36 @@ function getAdminInitials(firstName, lastName) {
   return ((f[0] || '') + (l[0] || f[1] || '')).toUpperCase();
 }
 
+function sanitizeAdminPhotoUrl(url) {
+  if (!url || typeof url !== 'string') return '';
+  const trimmed = url.trim();
+  if (/^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:') {
+      return parsed.href;
+    }
+  } catch (_) {}
+  return '';
+}
+
+function escapeAdminAttr(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function openAdminPhotoPreviewModal(name, photoUrl, evt) {
   if (evt && typeof evt.stopPropagation === 'function') evt.stopPropagation();
-  if (!photoUrl) return;
+  const safePhotoUrl = sanitizeAdminPhotoUrl(photoUrl);
+  if (!safePhotoUrl) return;
   document.getElementById('admin-photo-preview-title').innerText = name || 'Foto de Perfil';
-  document.getElementById('admin-photo-preview-img').src = photoUrl;
+  document.getElementById('admin-photo-preview-img').src = safePhotoUrl;
   document.getElementById('admin-photo-preview-modal').style.display = 'flex';
 }
 
@@ -191,10 +241,11 @@ function openAdminPubPhotoById(pubId, evt) {
 }
 
 function getAdminAvatarHtml(pub, sizePx = 36) {
-  if (pub && pub.photoUrl) {
-    const fullName = `${pub.firstName || ''} ${pub.lastName || ''}`.trim().replace(/"/g, '&quot;');
-    return `<button type="button" onclick="openAdminPubPhotoById('${pub.id}', event)" title="Ver foto de ${fullName} en grande" style="width:${sizePx}px; height:${sizePx}px; border-radius:50%; padding:0; overflow:hidden; display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; border:2px solid #dce4ee; background:#eee; cursor:pointer; box-shadow:0 1px 4px rgba(0,0,0,0.1);">
-      <img src="${pub.photoUrl}" alt="" style="width:100%; height:100%; object-fit:cover; display:block;">
+  const safePhotoUrl = sanitizeAdminPhotoUrl(pub && pub.photoUrl);
+  if (safePhotoUrl) {
+    const fullName = escapeAdminAttr(`${pub.firstName || ''} ${pub.lastName || ''}`.trim());
+    return `<button type="button" onclick="openAdminPubPhotoById('${escapeAdminAttr(pub.id)}', event)" title="Ver foto de ${fullName} en grande" style="width:${sizePx}px; height:${sizePx}px; border-radius:50%; padding:0; overflow:hidden; display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; border:2px solid #dce4ee; background:#eee; cursor:pointer; box-shadow:0 1px 4px rgba(0,0,0,0.1);">
+      <img src="${escapeAdminAttr(safePhotoUrl)}" alt="" style="width:100%; height:100%; object-fit:cover; display:block;">
     </button>`;
   }
   const genderIcon = pub && pub.gender === 'M' ? 'woman' : 'man';
@@ -233,13 +284,14 @@ function renderAdminPubPhotoPreview() {
   const removeBtn = document.getElementById('btn-admin-remove-photo');
   if (!preview) return;
 
-  if (currentEditPhotoUrl) {
+  const safeEditPhoto = sanitizeAdminPhotoUrl(currentEditPhotoUrl);
+  if (safeEditPhoto) {
     const fullName = `${document.getElementById('pub-firstname')?.value || ''} ${document.getElementById('pub-lastname')?.value || ''}`.trim() || 'Foto de Perfil';
     preview.style.background = '#eee';
     preview.style.cursor = 'pointer';
     preview.title = 'Toca para ver la foto en grande';
-    preview.onclick = (e) => openAdminPhotoPreviewModal(fullName, currentEditPhotoUrl, e);
-    preview.innerHTML = `<img src="${currentEditPhotoUrl}" alt="Foto" style="width:100%; height:100%; object-fit:cover; display:block;">`;
+    preview.onclick = (e) => openAdminPhotoPreviewModal(fullName, safeEditPhoto, e);
+    preview.innerHTML = `<img src="${escapeAdminAttr(safeEditPhoto)}" alt="Foto" style="width:100%; height:100%; object-fit:cover; display:block;">`;
     if (status) status.innerHTML = '<span style="color:#28a745; font-weight:600;">✓ Foto cargada (toca para ampliar)</span>';
     if (removeBtn) removeBtn.style.display = 'inline-flex';
   } else {
@@ -675,9 +727,16 @@ async function editPublisher(id) {
   document.getElementById('pub-istrainer').checked = pub.isTrainer || false;
   document.getElementById('pub-ismanager').checked = pub.isShiftManager || false;
   document.getElementById('pub-max').value = pub.maxShifts || '5';
-  document.getElementById('pub-partner').value = pub.partner || '';
-  document.getElementById('pub-hardpair-container').style.display = pub.partner ? 'flex' : 'none';
-  document.getElementById('pub-hardpair').checked = pub.hardPair || false;
+  const partnerSelect = document.getElementById('pub-partner');
+  if (partnerSelect) {
+    Array.from(partnerSelect.options).forEach(opt => {
+      opt.disabled = Boolean(opt.value && opt.value === pub.id);
+    });
+  }
+  const safePartner = (pub.partner && pub.partner !== pub.id) ? pub.partner : '';
+  document.getElementById('pub-partner').value = safePartner;
+  document.getElementById('pub-hardpair-container').style.display = safePartner ? 'flex' : 'none';
+  document.getElementById('pub-hardpair').checked = safePartner ? (pub.hardPair || false) : false;
   
   document.getElementById('pub-phone').value = pub.phone || '';
   document.getElementById('pub-email').value = pub.notificationEmail || '';
@@ -729,8 +788,12 @@ async function savePublisher() {
   const firstName = document.getElementById('pub-firstname').value.trim();
   const lastName = document.getElementById('pub-lastname').value.trim();
   const gender = document.getElementById('pub-gender').value;
-  const partnerId = document.getElementById('pub-partner').value;
-  const hardPair = document.getElementById('pub-hardpair').checked;
+  let partnerId = document.getElementById('pub-partner').value;
+  let hardPair = document.getElementById('pub-hardpair').checked;
+  if (id && partnerId === id) {
+    partnerId = '';
+    hardPair = false;
+  }
   const rawStatusSelect = document.getElementById('pub-status').value;
   const isTrainer = document.getElementById('pub-istrainer').checked;
   const isShiftManager = document.getElementById('pub-ismanager').checked;
@@ -758,6 +821,10 @@ async function savePublisher() {
   if (!firstName || !lastName) { showToast('El nombre y apellido son obligatorios.', 'error'); return; }
 
   const email = username ? username.toLowerCase().replace(/\s+/g, '') + '@ppam.app' : '';
+  if ((email && password && !usernameIsDisabled) && password.length < 6) {
+    showToast('Contraseña requiere 6+ caracteres.', 'error');
+    return;
+  }
   let partnerName = "";
   if (partnerId) { const pObj = allPublishers.find(p => p.id === partnerId); if (pObj) partnerName = `${pObj.firstName} ${pObj.lastName}`; }
 
@@ -778,7 +845,6 @@ async function savePublisher() {
     if (id) {
       await db.collection('publishers').doc(id).update(pubData);
       if (email && password && !usernameIsDisabled) {
-        if (password.length < 6) { showToast('Contraseña requiere 6+ caracteres.', 'error'); return; }
         const userCred = await secondaryAuth.createUserWithEmailAndPassword(email, password);
         await db.collection('users').doc(userCred.user.uid).set({ publisherId: id, role: role, username: username, requirePasswordChange: false });
         await secondaryAuth.signOut();
@@ -788,8 +854,10 @@ async function savePublisher() {
       showToast('Publicador actualizado exitosamente.');
     } else {
       const newPubRef = await db.collection('publishers').add(pubData);
+      // Record created ID immediately so if Auth creation fails, a retry updates instead of duplicating
+      document.getElementById('pub-id').value = newPubRef.id;
+      document.getElementById('btn-delete-pub').style.display = 'inline-flex';
       if (email && password) {
-        if (password.length < 6) { showToast('Contraseña requiere 6+ caracteres.', 'error'); return; }
         const userCred = await secondaryAuth.createUserWithEmailAndPassword(email, password);
         await db.collection('users').doc(userCred.user.uid).set({ publisherId: newPubRef.id, role: role, username: username, requirePasswordChange: false });
         await secondaryAuth.signOut();
@@ -806,15 +874,30 @@ async function unlinkAccount() {
   const isConfirmed = await showConfirm("¿Estás seguro de desvincular esta cuenta? Esto borrará su acceso actual.", "Sí, Desvincular");
   if (!isConfirmed) return;
   try {
-      await db.collection('users').doc(currentLinkedUserDocId).delete();
-      showToast("Cuenta desvínculada. Asigna nuevos datos y haz clic en Guardar.", "info");
+      const oldUid = currentLinkedUserDocId;
+      let authDeleted = false;
+      try {
+        if (typeof firebase.functions === 'function') {
+          const deleteUserAccount = firebase.functions().httpsCallable('deleteUserAccount');
+          await deleteUserAccount({ uid: oldUid });
+          authDeleted = true;
+        }
+      } catch (authErr) {
+        console.warn("Could not delete old Auth account while unlinking:", authErr);
+      }
+      await db.collection('users').doc(oldUid).delete();
+      showToast("Cuenta desvinculada. Asigna nuevos datos y haz clic en Guardar.", "info");
       currentLinkedUserDocId = null;
       document.getElementById('pub-username').disabled = false;
       document.getElementById('pub-password').disabled = false;
-      document.getElementById('pub-username').value = document.getElementById('pub-username').value + '2'; 
+      if (!authDeleted) {
+        document.getElementById('pub-username').value = document.getElementById('pub-username').value + '2';
+      }
       document.getElementById('pub-password').placeholder = "Ingresa contraseña temporal";
       document.getElementById('account-status-msg').innerText = "⚠️ Cuenta desvinculada. Crea los nuevos datos de acceso.";
       document.getElementById('btn-unlink').style.display = 'none';
+      const resetBtn = document.getElementById('btn-reset-pw');
+      if (resetBtn) resetBtn.style.display = 'none';
   } catch(e) { showToast("Error al desvincular.", "error"); }
 }
 
@@ -867,6 +950,10 @@ function clearPublisherForm() {
   document.getElementById('pub-istrainer').checked = false;
   document.getElementById('pub-ismanager').checked = false;
   document.getElementById('pub-max').value = '5';
+  const partnerSelect = document.getElementById('pub-partner');
+  if (partnerSelect) {
+    Array.from(partnerSelect.options).forEach(opt => { opt.disabled = false; });
+  }
   document.getElementById('pub-partner').value = '';
   document.getElementById('pub-hardpair-container').style.display = 'none';
   document.getElementById('pub-hardpair').checked = false;
@@ -880,10 +967,13 @@ function clearPublisherForm() {
   document.getElementById('pub-password').value = '';
   document.getElementById('pub-username').disabled = false;
   document.getElementById('pub-password').disabled = false;
+  document.getElementById('pub-role').value = 'user';
   document.getElementById('pub-role').disabled = false;
   document.getElementById('pub-password').placeholder = "Mínimo 6 caracteres";
   document.getElementById('btn-delete-pub').style.display = 'none';
   document.getElementById('btn-unlink').style.display = 'none';
+  const resetBtn = document.getElementById('btn-reset-pw');
+  if (resetBtn) resetBtn.style.display = 'none';
   currentLinkedUserDocId = null;
   currentAbsences = [];
   renderAbsences();
@@ -974,7 +1064,10 @@ function executeQuickBuild() {
     const endStr = document.getElementById('qb-end').value;
     const durHours = parseFloat(document.getElementById('qb-duration').value);
     
-    if(!startStr || !endStr || !durHours) { showToast("Completa los datos del generador rápido.", "error"); return; }
+    if(!startStr || !endStr || !Number.isFinite(durHours) || durHours <= 0) {
+        showToast("Ingresa un horario y una duración válida mayor a 0.", "error");
+        return;
+    }
     
     const selectedDays = days.filter(d => document.getElementById('qb-' + d).checked);
     if(selectedDays.length === 0) { showToast("Selecciona al menos un día.", "error"); return; }
@@ -984,6 +1077,11 @@ function executeQuickBuild() {
     let startMinTotal = startH * 60 + startM;
     const endMinTotal = endH * 60 + endM;
     const durMins = Math.floor(durHours * 60);
+
+    if (durMins < 1 || isNaN(startMinTotal) || isNaN(endMinTotal) || startMinTotal >= endMinTotal) {
+        showToast("Verifica que la hora de inicio sea menor a la hora de fin y la duración sea al menos 1 minuto.", "error");
+        return;
+    }
     
     let generatedCount = 0;
     selectedDays.forEach(day => {
@@ -1027,8 +1125,18 @@ async function saveLocation() {
   
   const locationData = { name, capacity, isActive, requiresManager, mapsUrl, infoHtml, templates };
   try {
-    if (id) await db.collection('locations').doc(id).update(locationData);
-    else await db.collection('locations').add(locationData);
+    let savedLocId = id;
+    if (id) {
+      await db.collection('locations').doc(id).update(locationData);
+    } else {
+      const addedRef = await db.collection('locations').add(locationData);
+      savedLocId = addedRef.id;
+    }
+    if (savedLocId) {
+      const info = { id: savedLocId, requiresManager };
+      draftLocMapCache[savedLocId] = info;
+      draftLocMapCache[name] = info;
+    }
     showToast("Ubicación guardada.");
     closeLocationModal(); loadLocations();
   } catch (error) { showToast('Error: ' + error.message, "error"); }
@@ -1264,12 +1372,22 @@ async function generateDraft() {
         return pubA.partner === pubB.id || pubB.partner === pubA.id;
     }
 
-    // Seed trackers from existing draftSchedule so batch generation respects existing assignments
+    // Seed trackers from existing draftSchedule + already-published shifts so batch generation respects monthly limits & existing assignments
     let assignedCounts = {};
     let assignedDates = {};
     let pairCounts = {};
     const existingShiftKeys = new Set();
 
+    function getMonthKey(dateString) {
+        return String(dateString || '').substring(0, 7);
+    }
+    function getMonthlyCount(pubId, dateString) {
+        return assignedCounts[`${pubId}_${getMonthKey(dateString)}`] || 0;
+    }
+    function incrementMonthlyCount(pubId, dateString) {
+        const key = `${pubId}_${getMonthKey(dateString)}`;
+        assignedCounts[key] = (assignedCounts[key] || 0) + 1;
+    }
     function getPairKey(idA, idB) {
         return idA < idB ? `${idA}_${idB}` : `${idB}_${idA}`;
     }
@@ -1283,7 +1401,7 @@ async function generateDraft() {
     }
     function assignPublisherToTask(task, pub) {
         task.assigned.push(pub);
-        assignedCounts[pub.id] = (assignedCounts[pub.id] || 0) + 1;
+        incrementMonthlyCount(pub.id, task.dateString);
         if (!assignedDates[pub.id]) assignedDates[pub.id] = new Set();
         assignedDates[pub.id].add(task.dateString);
         // If this completes a pair on the shift, record the pair history
@@ -1295,12 +1413,14 @@ async function generateDraft() {
         }
     }
 
+    const draftDocIds = new Set();
     if (Array.isArray(draftSchedule)) {
         draftSchedule.forEach(s => {
+            if (s.docId) draftDocIds.add(s.docId);
             existingShiftKeys.add(`${s.dateString}_${s.locationId}_${s.time}`);
             const validPubs = (s.assigned || []).filter(p => p && p.id && p.id !== "Disponible");
             validPubs.forEach(p => {
-                assignedCounts[p.id] = (assignedCounts[p.id] || 0) + 1;
+                incrementMonthlyCount(p.id, s.dateString);
                 if (!assignedDates[p.id]) assignedDates[p.id] = new Set();
                 assignedDates[p.id].add(s.dateString);
             });
@@ -1309,6 +1429,31 @@ async function generateDraft() {
             }
         });
     }
+
+    // Seed from published shifts covering the same month(s) and adjacent boundary days
+    const prevBoundary = new Date(startDate); prevBoundary.setDate(prevBoundary.getDate() - 1);
+    const nextBoundary = new Date(endDate); nextBoundary.setDate(nextBoundary.getDate() + 1);
+    const minQueryDate = [`${startDateStr.substring(0, 7)}-01`, formatDate(prevBoundary)].sort()[0];
+    const maxQueryDate = [`${endDateStr.substring(0, 7)}-31`, formatDate(nextBoundary)].sort().reverse()[0];
+    const publishedSnap = await db.collection('shifts')
+        .where('date', '>=', minQueryDate)
+        .where('date', '<=', maxQueryDate)
+        .get();
+    publishedSnap.forEach(doc => {
+        if (draftDocIds.has(doc.id)) return; // Already represented in draftSchedule
+        const s = doc.data();
+        if (!s || !s.date) return;
+        existingShiftKeys.add(`${s.date}_${s.locationId}_${s.time}`);
+        const validPubIds = (s.participants || []).filter(uid => uid && uid !== "Disponible");
+        validPubIds.forEach(uid => {
+            incrementMonthlyCount(uid, s.date);
+            if (!assignedDates[uid]) assignedDates[uid] = new Set();
+            assignedDates[uid].add(s.date);
+        });
+        for (let i = 0; i + 1 < validPubIds.length; i += 2) {
+            recordPair(validPubIds[i], validPubIds[i + 1]);
+        }
+    });
 
     const daysMap = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
     let shiftTasks = [];
@@ -1383,7 +1528,7 @@ async function generateDraft() {
       if (isAbsent(pub, dateString)) return false;
       
       let limit = pub.maxShifts ? parseInt(pub.maxShifts) : 5;
-      if ((assignedCounts[pubId] || 0) >= limit) return false; 
+      if (getMonthlyCount(pubId, dateString) >= limit) return false; 
       if (assignedDates[pubId] && assignedDates[pubId].has(dateString)) return false; 
       let prevDate = new Date(dateObj); prevDate.setDate(prevDate.getDate() - 1);
       let nextDate = new Date(dateObj); nextDate.setDate(nextDate.getDate() + 1);
@@ -1412,9 +1557,10 @@ async function generateDraft() {
                 }
             }
 
-            // 1. Lowest current shift count
-            const countA = assignedCounts[a.id] || 0;
-            const countB = assignedCounts[b.id] || 0;
+            // 1. Lowest current shift count in that month
+            const targetDateStr = formatDate(dateObj);
+            const countA = getMonthlyCount(a.id, targetDateStr);
+            const countB = getMonthlyCount(b.id, targetDateStr);
             if (countA !== countB) {
                 return countA - countB;
             }
@@ -1460,8 +1606,9 @@ async function generateDraft() {
 
     function findBestPartnerFor(person, task) {
         // 1. Strict Hard Pair
-        if (person.hardPair && person.partner) {
+        if (person.hardPair && person.partner && person.partner !== person.id) {
             return task.pool.find(p =>
+                p.id !== person.id &&
                 p.id === person.partner &&
                 !task.assigned.some(a => a.id === p.id) &&
                 canAssign(p.id, task.dateObj, task.dateString)
@@ -1552,24 +1699,27 @@ async function generateDraft() {
                     task.assigned.push({ id: "Disponible" });
                 }
             } 
-            // If length is even, we are starting a NEW pair
+            // If length is even, we are starting a NEW pair (or filling a single remaining odd-capacity spot)
             else {
                 let nextPerson = null;
                 let partnerMatch = null;
-                
-                // Priority 1: Find ANY person who has a valid available partner (Hard Pair, 2-way Soft Pair, or Same Gender)
-                const eligiblePairStarters = task.pool.filter(p => {
-                    if (task.assigned.some(a => a.id === p.id) || !canAssign(p.id, task.dateObj, task.dateString)) return false;
-                    return findBestPartnerFor(p, task) !== null;
-                });
+                const spotsLeft = task.capacity - task.assigned.length;
 
-                if (eligiblePairStarters.length > 0) {
-                    sortCandidatesByPriority(eligiblePairStarters, task.dateObj);
-                    nextPerson = eligiblePairStarters[0];
-                    partnerMatch = findBestPartnerFor(nextPerson, task);
+                if (spotsLeft >= 2) {
+                    // Priority 1: Find ANY person who has a valid available partner (Hard Pair, 2-way Soft Pair, or Same Gender)
+                    const eligiblePairStarters = task.pool.filter(p => {
+                        if (task.assigned.some(a => a.id === p.id) || !canAssign(p.id, task.dateObj, task.dateString)) return false;
+                        return findBestPartnerFor(p, task) !== null;
+                    });
+
+                    if (eligiblePairStarters.length > 0) {
+                        sortCandidatesByPriority(eligiblePairStarters, task.dateObj);
+                        nextPerson = eligiblePairStarters[0];
+                        partnerMatch = findBestPartnerFor(nextPerson, task);
+                    }
                 }
 
-                // If no complete pair is possible, optionally fallback to 1 solo publisher + "Disponible"
+                // If no complete pair is possible (or only 1 spot remains), optionally fallback to 1 solo non-hardPair publisher
                 if (!nextPerson && allowSoloFallback) {
                     const eligibleNextPersons = task.pool.filter(p => 
                         !task.assigned.some(a => a.id === p.id) && 
@@ -1686,14 +1836,35 @@ async function loadPublishedMonth() {
 }
 
 async function deletePublishedMonth() {
-  const monthVal = document.getElementById('gen-month').value; 
+  const monthVal = document.getElementById('gen-month').value;
+  if (!monthVal) {
+    showToast("Selecciona un mes publicado primero.", "error");
+    return;
+  }
   const isConfirmed = await showConfirm(`⚠️ PELIGRO: Estás a punto de ELIMINAR todo el mes de ${monthVal}.\n\nEsta acción no se puede deshacer y todos perderán sus asignaciones. ¿Eliminar mes en vivo?`, "Eliminar Todo el Mes", "#dc3545");
   if (!isConfirmed) return;
 
   try {
       const shiftsSnap = await db.collection('shifts').where('date', '>=', `${monthVal}-01`).where('date', '<=', `${monthVal}-31`).get();
       if (shiftsSnap.empty) { showToast("No hay turnos para eliminar en este mes.", "info"); return; }
-      
+
+      // Pass 1: Mark suppressBulkNotification on all matched shifts so notifyShiftChanges won't spam publishers
+      const suppressChunks = [];
+      let suppressBatch = db.batch();
+      let suppressCount = 0;
+      shiftsSnap.forEach(doc => {
+          suppressBatch.update(doc.ref, { suppressBulkNotification: true });
+          suppressCount++;
+          if (suppressCount >= 450) {
+              suppressChunks.push(suppressBatch.commit());
+              suppressBatch = db.batch();
+              suppressCount = 0;
+          }
+      });
+      if (suppressCount > 0) suppressChunks.push(suppressBatch.commit());
+      await Promise.all(suppressChunks);
+
+      // Pass 2: Delete all matched shifts in chunks
       const chunks = [];
       let currentBatch = db.batch();
       let currentCount = 0;
@@ -1715,6 +1886,8 @@ async function deletePublishedMonth() {
 
       await Promise.all(chunks);
       showToast("Mes eliminado del calendario en vivo con éxito.");
+      await loadPublishedMonthsList();
+      await checkMonthStatus();
       if (typeof refreshPublisherLiveShiftsFromAdmin === 'function') {
           refreshPublisherLiveShiftsFromAdmin();
       }
@@ -1796,7 +1969,7 @@ function openShiftEditModal(shiftIndex) {
   const daysMap = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo']; // JS getDay is 0=Sun, we need to map to string
   const shiftDateObj = new Date(shift.dateString + 'T00:00:00');
   const dayName = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'][shiftDateObj.getDay()];
-  const availKey = `${shift.locationId}_${dayName}_${shift.time.split('-')[0]}`;
+  const availKey = `${shift.locationId}_${dayName}_${(shift.time || '').split('-')[0].trim()}`;
   const trackers = recalculateTrackers();
   const seenIds = new Set();
 
@@ -1871,7 +2044,10 @@ async function manualAdd(shiftIndex) {
 }
 
 async function manualRemove(shiftIndex, pubId) {
-  let shift = draftSchedule[shiftIndex]; let pub = shift.assigned.find(p => p.id === pubId);
+  let shift = draftSchedule[shiftIndex];
+  if (!shift || !Array.isArray(shift.assigned)) return;
+  let pub = shift.assigned.find(p => p.id === pubId);
+  if (!pub) return;
   
   if(pub.hardPair && pub.partner && shift.assigned.find(p => p.id === pub.partner)) { 
       const confirm1 = await showConfirm(`⚠️ Estás separando a una pareja estricta. ¿Continuar?`, "Separar");
@@ -1935,7 +2111,33 @@ async function publishSchedule() {
         return;
     }
     
-    // 2. Queue all draft shifts to be added to the live 'shifts' collection, grouped into chunks
+    // 2. Pre-mark live shifts that will be deleted with suppressBulkNotification to prevent individual cancel alerts
+    const toDeleteIds = [];
+    draftSnap.forEach(doc => {
+        if (doc.data()?.markedForDeletion) toDeleteIds.push(doc.id);
+    });
+    if (toDeleteIds.length > 0) {
+        const liveExistenceSnaps = await Promise.all(toDeleteIds.map(id => db.collection('shifts').doc(id).get()));
+        const existingToDeleteRefs = liveExistenceSnaps.filter(s => s.exists).map(s => s.ref);
+        if (existingToDeleteRefs.length > 0) {
+            const supChunks = [];
+            let supBatch = db.batch();
+            let supCount = 0;
+            existingToDeleteRefs.forEach(ref => {
+                supBatch.update(ref, { suppressBulkNotification: true });
+                supCount++;
+                if (supCount >= 450) {
+                    supChunks.push(supBatch.commit());
+                    supBatch = db.batch();
+                    supCount = 0;
+                }
+            });
+            if (supCount > 0) supChunks.push(supBatch.commit());
+            await Promise.all(supChunks);
+        }
+    }
+
+    // 3. Queue all draft shifts to be added/updated/deleted in live 'shifts', grouped into chunks
     const chunks = [];
     let currentBatch = db.batch();
     let currentCount = 0;
@@ -1952,12 +2154,13 @@ async function publishSchedule() {
             // If the user discarded this shift from the workspace, delete it from the LIVE calendar too
             currentBatch.delete(liveDocRef);
         } else {
-            // Otherwise, set/update it in the LIVE calendar with bulkPublishStamp so notifyShiftChanges doesn't send 5-10 separate alerts
+            // Strip draft-only flags and merge onto live doc so concurrent reportReminderSent etc. are preserved
+            const { markedForDeletion, ...cleanDraftData } = data;
             const payloadToPublish = {
-                ...data,
+                ...cleanDraftData,
                 bulkPublishStamp: bulkPublishStamp
             };
-            currentBatch.set(liveDocRef, payloadToPublish);
+            currentBatch.set(liveDocRef, payloadToPublish, { merge: true });
 
             if (data.date) {
                 if (!minDateStr || data.date < minDateStr) minDateStr = data.date;
@@ -2054,12 +2257,12 @@ async function publishSchedule() {
                 await Promise.all(notifBatchPromises).catch(e => console.warn("Could not save consolidated in-app notifications:", e));
             }
 
-            // Invoke Cloud Function for consolidated Push + Email in background
+            // Invoke Cloud Function for consolidated Push + Email
             if (pushEnabled || emailEnabled) {
                 try {
                     if (typeof firebase.functions === 'function') {
                         const notifySchedulePublished = firebase.functions().httpsCallable('notifySchedulePublished');
-                        notifySchedulePublished({ summaries, periodLabel }).catch(err => {
+                        await notifySchedulePublished({ summaries, periodLabel }).catch(err => {
                             console.warn("Consolidated push/email callable skipped or not yet deployed:", err);
                         });
                     }
@@ -2085,12 +2288,15 @@ async function publishSchedule() {
 }
 
 async function clearDraft() {
-    if (draftSchedule.length === 0) return;
     const isConfirmed = await showConfirm('¿Estás seguro de limpiar y eliminar todo el borrador?', 'Limpiar Borrador', '#dc3545');
     if (!isConfirmed) return;
     
     try {
         const draftSnap = await db.collection('draft_shifts').get();
+        if (draftSnap.empty) {
+            showToast('No hay borrador para limpiar.', 'info');
+            return;
+        }
         
         const chunks = [];
         let currentBatch = db.batch();
@@ -2141,7 +2347,9 @@ async function openManualShiftModal(mode = 'live') {
         const locSnap = await db.collection('locations').where('isActive', '==', true).get();
         locSelect.innerHTML = '<option value="">Selecciona una ubicación...</option>';
         locSnap.forEach(doc => {
-            locSelect.innerHTML += `<option value="${doc.id}">${doc.data().name}</option>`;
+            const locData = doc.data() || {};
+            const reqMgr = locData.requiresManager ? 'true' : 'false';
+            locSelect.innerHTML += `<option value="${doc.id}" data-requires-manager="${reqMgr}">${escapeAdminAttr(locData.name || '')}</option>`;
         });
     } catch (e) {
         locSelect.innerHTML = '<option value="">Error al cargar ubicaciones</option>';
@@ -2156,21 +2364,33 @@ async function saveManualShift() {
     const dateVal = document.getElementById('manual-shift-date').value;
     const locSelect = document.getElementById('manual-shift-location');
     const locId = locSelect.value;
-    const locName = locSelect.options[locSelect.selectedIndex] ? locSelect.options[locSelect.selectedIndex].text : '';
+    const selectedOpt = locSelect.options[locSelect.selectedIndex];
+    const locName = selectedOpt ? selectedOpt.text : '';
+    const requiresManager = selectedOpt && selectedOpt.dataset ? selectedOpt.dataset.requiresManager === 'true' : false;
     const startVal = document.getElementById('manual-shift-start').value;
     const endVal = document.getElementById('manual-shift-end').value;
-    const capacity = parseInt(document.getElementById('manual-shift-capacity').value) || 2;
+    const rawCapacity = parseInt(document.getElementById('manual-shift-capacity').value, 10);
 
     if (!dateVal || !locId || !startVal || !endVal) {
         showToast("Por favor, completa todos los campos del turno.", "error");
         return;
     }
+    if (!Number.isInteger(rawCapacity) || rawCapacity < 1 || rawCapacity > 10) {
+        showToast("La capacidad debe ser un número entre 1 y 10.", "error");
+        return;
+    }
+    if (startVal >= endVal) {
+        showToast("La hora de inicio debe ser anterior a la hora de fin.", "error");
+        return;
+    }
 
+    const capacity = rawCapacity;
     const paddedParticipants = Array(capacity).fill("Disponible");
     const shiftPayload = {
         date: dateVal,
         location: locName,
         locationId: locId,
+        requiresManager: requiresManager,
         time: `${startVal}-${endVal}`,
         capacity: capacity,
         participants: paddedParticipants
@@ -2233,6 +2453,7 @@ window.initQuill = initQuill;
 
 // --- IMAGE HANDLING & COMPRESSION ---
 function imageHandler() {
+    const savedRange = quillEditor ? quillEditor.getSelection() : null;
     const input = document.createElement('input');
     input.setAttribute('type', 'file');
     input.setAttribute('accept', 'image/*');
@@ -2256,9 +2477,10 @@ function imageHandler() {
             await imageRef.put(compressedBlob);
             const downloadUrl = await imageRef.getDownloadURL();
 
-            // 3. Insert into Quill Editor
-            const range = quillEditor.getSelection();
-            quillEditor.insertEmbed(range.index, 'image', downloadUrl);
+            // 3. Insert into Quill Editor (recover selection if focus was lost during picker/upload)
+            const range = quillEditor.getSelection(true) || savedRange;
+            const insertIndex = range && typeof range.index === 'number' ? range.index : quillEditor.getLength();
+            quillEditor.insertEmbed(insertIndex, 'image', downloadUrl);
             showToast("Imagen subida con éxito.");
         } catch (error) {
             console.error("Error al procesar la imagen:", error);
@@ -2302,6 +2524,7 @@ function compressImage(file, maxWidth) {
 
 // --- DRAFT REAL-TIME LISTENER ---
 let draftUnsubscribe = null;
+let draftLocMapCache = {};
 
 async function initDraftListener() {
     if (draftUnsubscribe) draftUnsubscribe();
@@ -2324,6 +2547,7 @@ async function initDraftListener() {
             activeLocs.push({ ...lData, id: d.id });
         }
     });
+    draftLocMapCache = locMap;
     allActiveLocationsCache = activeLocs;
     
     draftUnsubscribe = db.collection('draft_shifts').orderBy('date', 'asc').onSnapshot(snapshot => {
@@ -2343,7 +2567,7 @@ async function initDraftListener() {
                 }
             });
             
-            const locRequiresManager = (data.locationId && locMap[data.locationId]?.requiresManager) || locMap[data.location]?.requiresManager || false;
+            const locRequiresManager = (data.locationId && draftLocMapCache[data.locationId]?.requiresManager) || draftLocMapCache[data.location]?.requiresManager || false;
             
             draftSchedule.push({
                 docId: doc.id,
@@ -2438,7 +2662,7 @@ function openDraftStatsModal() {
   // Count assignments and empty spots
   draftSchedule.forEach(shift => {
       const assignedCount = shift.assigned.filter(p => p.id && p.id !== "Disponible").length;
-      emptySpots += (shift.capacity - assignedCount);
+      emptySpots += Math.max(0, shift.capacity - assignedCount);
 
       shift.assigned.forEach(p => {
           if (p.id && p.id !== "Disponible" && pubCounts[p.id] !== undefined) {
@@ -4107,8 +4331,32 @@ async function persistMonthlyHighlightsDoc() {
     }
 }
 
+function syncCurrentStudioInputsToCache(monthKey) {
+    const selectedMonth = monthKey || getSelectedHighlightsMonth();
+    if (!selectedMonth || !monthlyHighlightsCache) return;
+    const studioEl = document.getElementById('hl-studio-content');
+    if (!studioEl || !document.getElementById('nl-headline-input')) return;
+
+    const data = computeMonthlyHighlightsData(selectedMonth);
+    const rec = getHighlightsMonthRecord(selectedMonth);
+    const headlineEl = document.getElementById('nl-headline-input');
+    const subtitleEl = document.getElementById('nl-subtitle-input');
+    const noteEl = document.getElementById('hl-admin-note');
+    const anonEl = document.getElementById('hl-anon-toggle');
+
+    if (headlineEl) rec.newsletterHeadline = headlineEl.value.trim();
+    if (subtitleEl) rec.newsletterSubtitle = subtitleEl.value.trim();
+    if (noteEl) rec.adminNote = noteEl.value.trim();
+    if (anonEl) rec.anonymousQuotes = Boolean(anonEl.checked);
+
+    const { overridesToSave } = resolveNewsletterCustomFields(selectedMonth, data, rec, true);
+    rec.customFields = overridesToSave;
+    monthlyHighlightsCache.months[selectedMonth] = rec;
+}
+
 async function toggleStarShiftReport(shiftId, pubId, monthKey) {
     if (!shiftId || !pubId || !monthKey) return;
+    syncCurrentStudioInputsToCache(monthKey);
     const key = getStarKey(shiftId, pubId);
     const rec = getHighlightsMonthRecord(monthKey);
     const featured = getEffectiveFeaturedKeys(rec);
@@ -4146,6 +4394,7 @@ async function toggleStarShiftReport(shiftId, pubId, monthKey) {
 
 async function removeNewsletterExperience(monthKey, starKey) {
     if (!monthKey || !starKey) return;
+    syncCurrentStudioInputsToCache(monthKey);
     const rec = getHighlightsMonthRecord(monthKey);
     const featured = getEffectiveFeaturedKeys(rec);
     rec.starredKeys = rec.starredKeys.filter(k => k !== starKey);
@@ -4172,6 +4421,7 @@ async function removeNewsletterExperience(monthKey, starKey) {
 
 async function addCustomNewsletterExperience(monthKey) {
     if (!monthKey) return;
+    syncCurrentStudioInputsToCache(monthKey);
     const rec = getHighlightsMonthRecord(monthKey);
     const featured = getEffectiveFeaturedKeys(rec);
     const customKey = `custom_${Date.now()}`;
@@ -4198,6 +4448,7 @@ async function addCustomNewsletterExperience(monthKey) {
 
 async function toggleFeaturedNewsletterExperience(monthKey, starKey) {
     if (!monthKey || !starKey) return;
+    syncCurrentStudioInputsToCache(monthKey);
     const rec = getHighlightsMonthRecord(monthKey);
     const featured = getEffectiveFeaturedKeys(rec);
     const idx = featured.indexOf(starKey);
@@ -4222,12 +4473,14 @@ async function toggleFeaturedNewsletterExperience(monthKey, starKey) {
 }
 
 function toggleEditNewsletterExperience(starKey) {
+    syncCurrentStudioInputsToCache();
     editingNewsletterExperienceKey = (editingNewsletterExperienceKey === starKey) ? null : starKey;
     renderMonthlyHighlightsStudio();
 }
 
 async function saveEditedNewsletterExperience(monthKey, starKey) {
     if (!monthKey || !starKey) return;
+    syncCurrentStudioInputsToCache(monthKey);
     const titleEl = document.getElementById(`nl-edit-title-${starKey}`);
     const textEl = document.getElementById(`nl-edit-text-${starKey}`);
     const locationEl = document.getElementById(`nl-edit-location-${starKey}`);
@@ -4278,6 +4531,7 @@ async function saveEditedNewsletterExperience(monthKey, starKey) {
 
 async function resetEditedNewsletterExperience(monthKey, starKey) {
     if (!monthKey || !starKey) return;
+    syncCurrentStudioInputsToCache(monthKey);
     const rec = getHighlightsMonthRecord(monthKey);
     if (rec.editedExperiences && rec.editedExperiences[starKey]) {
         delete rec.editedExperiences[starKey];
@@ -4297,6 +4551,7 @@ async function resetEditedNewsletterExperience(monthKey, starKey) {
 
 async function moveStarredExperience(monthKey, starKey, direction) {
     if (!monthKey || !starKey) return;
+    syncCurrentStudioInputsToCache(monthKey);
     const rec = getHighlightsMonthRecord(monthKey);
     const idx = rec.starredKeys.indexOf(starKey);
     const targetIdx = idx + direction;
@@ -5734,16 +5989,16 @@ function adaptDailyReminderBodyTemplate(rawBody, daysBefore) {
     if (!rawBody || typeof rawBody !== 'string') return rawBody;
     const targetPhrase = getTemplatePhraseForDaysBefore(daysBefore);
 
-    // Match any of the standard time phrases ("mañana", "hoy", "en X días (el {fecha})", "en X días")
-    const timePhraseRegex = /(?:en\s+\d+\s+días\s*\(el\s*\{fecha\}\)|en\s+\d+\s+días\s*\(el\s*[^)]+\)|en\s+\d+\s+días|mañana|hoy)/i;
-    if (timePhraseRegex.test(rawBody)) {
-        return rawBody.replace(timePhraseRegex, match => {
-            const isCap = match[0] === match[0].toUpperCase() && match[0] !== match[0].toLowerCase();
-            if (!isCap) return targetPhrase;
-            return targetPhrase.charAt(0).toUpperCase() + targetPhrase.slice(1);
-        });
-    }
-    return rawBody;
+    // Match standalone time phrases ("mañana", "hoy", "en X días (el {fecha})", "en X días"), ignoring morning phrases like "de la mañana"
+    const timePhraseRegex = /(?:(?:de|en|por|a|esta|cada)\s+la\s+mañana\b|esta\s+mañana\b|cada\s+mañana\b)|\b(?:en\s+\d+\s+días\s*\(el\s*\{fecha\}\)|en\s+\d+\s+días\s*\(el\s*[^)]+\)|en\s+\d+\s+días|mañana|hoy)\b/gi;
+    return rawBody.replace(timePhraseRegex, match => {
+        if (/^(?:(?:de|en|por|a|esta|cada)\s+la\s+mañana|(?:esta|cada)\s+mañana)$/i.test(match)) {
+            return match;
+        }
+        const isCap = match[0] === match[0].toUpperCase() && match[0] !== match[0].toLowerCase();
+        if (!isCap) return targetPhrase;
+        return targetPhrase.charAt(0).toUpperCase() + targetPhrase.slice(1);
+    });
 }
 
 function cloneDefaultScenario(key) {
@@ -5780,8 +6035,8 @@ function mergeWithDefaultScenarios(savedScenarios) {
         if (def.daysBefore !== undefined) {
             const parsedDays = parseInt(saved.daysBefore, 10);
             merged[key].daysBefore = !isNaN(parsedDays) && parsedDays >= 0 && parsedDays <= 14 ? parsedDays : def.daysBefore;
-            // Ensure body text reflects the configured daysBefore even if saved before the auto-adapter
-            if (key === 'daily_reminder' && merged[key].daysBefore !== 1 && /\bmañana\b|mañana/i.test(merged[key].body)) {
+            // Ensure body text reflects the configured daysBefore using safe time-phrase matching
+            if (key === 'daily_reminder' && merged[key].daysBefore !== 1) {
                 merged[key].body = adaptDailyReminderBodyTemplate(merged[key].body, merged[key].daysBefore);
             }
         }
@@ -5891,8 +6146,8 @@ async function verifyNotificationSettingsInDatabase(showToastNotice = false) {
         const savedBody = daily.body || DEFAULT_NOTIFICATION_SCENARIOS.daily_reminder.body;
         const daysLabel = savedDaysBefore === 0 ? 'El mismo día (Hoy)' : (savedDaysBefore === 1 ? '1 día antes (Mañana)' : `${savedDaysBefore} días antes`);
 
-        // If the DB had daysBefore !== 1 but the old "mañana" text, auto-heal it in Firestore right now!
-        if (savedDaysBefore !== 1 && /mañana/i.test(savedBody)) {
+        // If the DB had daysBefore !== 1 and a standalone "mañana" / time-phrase, auto-heal safely (preserving "de la mañana")
+        if (savedDaysBefore !== 1) {
             const healedBody = adaptDailyReminderBodyTemplate(savedBody, savedDaysBefore);
             if (healedBody !== savedBody) {
                 await db.collection('settings').doc('notifications').set({
@@ -6212,6 +6467,7 @@ async function sendManualAdminNotification() {
         btn.innerHTML = `<span class="material-symbols-outlined">hourglass_top</span> Enviando aviso...`;
     }
 
+    let inAppDelivered = false;
     try {
         const nowIso = new Date().toISOString();
 
@@ -6248,6 +6504,7 @@ async function sendManualAdminNotification() {
                 commits.push(batch.commit());
             }
             await Promise.all(commits);
+            inAppDelivered = true;
         }
 
         // 2. If Push or Email is selected, call Cloud Function sendCustomNotification
@@ -6274,7 +6531,7 @@ async function sendManualAdminNotification() {
         updateManualNotifPreview();
     } catch (err) {
         console.error("Error sending manual notification:", err);
-        if (useInApp) {
+        if (inAppDelivered) {
             showToast("Aviso entregado en la Campanita. Para Push/Correo verifica que las funciones estén desplegadas.", "info");
         } else {
             showToast("Error al enviar notificación: " + (err.message || err), "error");
@@ -6770,9 +7027,25 @@ async function runDailyReminderNowFromAdmin() {
         const formatOpts = { adaptManana: true, daysBefore };
         const nowIso = new Date().toISOString();
         let sentCount = 0;
+        let skippedCount = 0;
 
         for (const shift of shiftEntries) {
+            const sentMap = (shift.dailyRemindersSent && typeof shift.dailyRemindersSent === 'object') ? shift.dailyRemindersSent : {};
             for (const pubId of shift.realPubs) {
+                const sentKey = `${pubId}_${daysBefore}d`;
+                const dedupeId = `daily_reminder_${shift.id}_${pubId}_${daysBefore}d`;
+
+                if (sentMap[sentKey]) {
+                    skippedCount++;
+                    continue;
+                }
+
+                const existingNotif = await db.collection('notifications').doc(dedupeId).get();
+                if (existingNotif.exists) {
+                    skippedCount++;
+                    continue;
+                }
+
                 const pub = allPublishers.find(p => p.id === pubId);
                 const firstName = (pub && pub.firstName) || 'hermano(a)';
                 const vars = {
@@ -6786,7 +7059,6 @@ async function runDailyReminderNowFromAdmin() {
                 const body = formatNotificationTemplateString(cfg.body, vars, formatOpts);
 
                 if (cfg.channels.inApp !== false) {
-                    const dedupeId = `daily_reminder_${shift.id}_${pubId}_${daysBefore}d`;
                     await db.collection('notifications').doc(dedupeId).set({
                         publisherId: pubId,
                         title: title,
@@ -6810,17 +7082,25 @@ async function runDailyReminderNowFromAdmin() {
                                 push: cfg.channels.push !== false,
                                 email: cfg.channels.email !== false
                             },
-                            inAppCreatedByClient: true
+                            inAppCreatedByClient: true,
+                            respectEmailOptOut: true
                         });
                     } catch (fnErr) {
                         console.warn("Cloud function push/email reminder warning:", fnErr);
                     }
                 }
+                await db.collection('shifts').doc(shift.id).update({ [`dailyRemindersSent.${sentKey}`]: true }).catch(() => {});
                 sentCount++;
             }
         }
 
-        showToast(`¡Recordatorios enviados con éxito (${sentCount} avisos para el ${formattedTargetDate})!`);
+        if (sentCount === 0 && skippedCount > 0) {
+            showToast(`Todos los recordatorios (${skippedCount}) para el ${formattedTargetDate} ya habían sido enviados previamente.`, "info");
+        } else if (skippedCount > 0) {
+            showToast(`¡Recordatorios enviados (${sentCount} nuevos, ${skippedCount} ya entregados previamente) para el ${formattedTargetDate}!`);
+        } else {
+            showToast(`¡Recordatorios enviados con éxito (${sentCount} avisos para el ${formattedTargetDate})!`);
+        }
     } catch (err) {
         console.error("Error running daily reminder manually:", err);
         showToast("Error al ejecutar recordatorios: " + err.message, "error");

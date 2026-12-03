@@ -17,6 +17,103 @@ let currentAppMode = 'publisher'; // 'publisher' | 'admin'
 let adminDashboardInitialized = false;
 let originalProfileData = {};
 let myAbsences = [];
+let loadMyShiftsRenderSeq = 0;
+
+function escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function escapeJsSingleQuoted(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+        .replace(/\\/g, '\\\\')
+        .replace(/'/g, "\\'")
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '\\x3c')
+        .replace(/>/g, '\\x3e')
+        .replace(/\r/g, '\\r')
+        .replace(/\n/g, '\\n');
+}
+
+function sanitizeImageUrl(url) {
+    if (!url || typeof url !== 'string') return '';
+    const trimmed = url.trim();
+    if (/^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+        return trimmed;
+    }
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol === 'https:') {
+            return parsed.href;
+        }
+    } catch (_) {}
+    return '';
+}
+
+function sanitizeHttpUrl(url) {
+    if (!url || typeof url !== 'string') return '';
+    try {
+        const parsed = new URL(url.trim());
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+            return parsed.href;
+        }
+    } catch (_) {}
+    return '';
+}
+
+function sanitizeRichHtml(html) {
+    if (!html || typeof html !== 'string') return '';
+    try {
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        doc.querySelectorAll('script, iframe, object, embed, style, link, meta, form, base').forEach(el => el.remove());
+        doc.querySelectorAll('*').forEach(el => {
+            Array.from(el.attributes).forEach(attr => {
+                const name = attr.name.toLowerCase();
+                const val = (attr.value || '').trim();
+                if (name.startsWith('on') || name === 'srcdoc') {
+                    el.removeAttribute(attr.name);
+                    return;
+                }
+                if (name === 'href') {
+                    if (!sanitizeHttpUrl(val) && !val.startsWith('#')) {
+                        el.removeAttribute(attr.name);
+                    }
+                } else if (name === 'src') {
+                    if (!sanitizeImageUrl(val)) {
+                        el.removeAttribute(attr.name);
+                    }
+                }
+            });
+        });
+        return doc.body ? doc.body.innerHTML : '';
+    } catch (_) {
+        return escapeHtml(html);
+    }
+}
+
+function parseTimeRangeMinutes(timeStr) {
+    if (!timeStr || typeof timeStr !== 'string') return null;
+    const matches = Array.from(timeStr.matchAll(/(\d{1,2}):(\d{2})/g));
+    if (matches.length < 2) return null;
+    const start = (parseInt(matches[0][1], 10) * 60) + parseInt(matches[0][2], 10);
+    const end = (parseInt(matches[1][1], 10) * 60) + parseInt(matches[1][2], 10);
+    if (isNaN(start) || isNaN(end)) return null;
+    return { start, end };
+}
+
+function safeStorageGet(storageObj, key) {
+    try { return storageObj ? storageObj.getItem(key) : null; } catch (_) { return null; }
+}
+
+function safeStorageSet(storageObj, key, val) {
+    try { if (storageObj) storageObj.setItem(key, val); } catch (_) {}
+}
 
 function openFullSchedule() {
     const newShiftBtn = document.getElementById('btn-admin-new-live-shift');
@@ -79,10 +176,25 @@ async function switchAppMode(targetMode) {
     } else {
         adminDashboard.style.display = 'none';
         appContent.style.display = 'block';
+        if (currentUserPublisherId) {
+            try {
+                const freshPubSnap = await db.collection('publishers').doc(currentUserPublisherId).get();
+                if (freshPubSnap.exists) {
+                    currentPubData = normalizePublisherData(freshPubSnap.data());
+                    myAbsences = Array.isArray(currentPubData.absences) ? [...currentPubData.absences] : [];
+                }
+            } catch (syncErr) {
+                console.warn("Could not refresh currentPubData on mode switch:", syncErr);
+            }
+        }
         syncPublisherCacheFromAdmin();
+        if (currentUserPublisherId) {
+            loadProfileForm();
+            loadAvailabilityForm();
+        }
         loadShifts();
         if (currentUserPublisherId) {
-            loadMyShifts();
+            await loadMyShifts();
         }
         loadAvailableShifts();
     }
@@ -337,6 +449,7 @@ auth.onAuthStateChanged(async user => {
     }
   } else {
     if (typeof stopNotificationsListener === 'function') stopNotificationsListener();
+    if (typeof cleanupAdminStateOnLogout === 'function') cleanupAdminStateOnLogout();
     document.getElementById('login-overlay').style.display = 'block';
     document.getElementById('app-content').style.display = 'none';
     const adminDashboard = document.getElementById('dashboard-section');
@@ -350,6 +463,22 @@ auth.onAuthStateChanged(async user => {
     isCurrentUserAdmin = false;
     adminDashboardInitialized = false;
     currentAppMode = 'publisher';
+    allShiftsData = [];
+    myCurrentShifts = [];
+    myAllAssignedShifts = [];
+    publisherCache = {};
+    myAbsences = [];
+    originalProfileData = {};
+    dayManagersCache = {};
+    dayManagersLoaded = false;
+    dayManagersLoadPromise = null;
+    liveEditLocationsCache = [];
+    demoReportShift = null;
+    publishedMonthlyHighlightsLoaded = false;
+    publishedMonthlyHighlightsCache = { months: {} };
+    clientNotificationScenariosLoaded = false;
+    clientNotificationScenariosCache = null;
+    userNotificationsCache = [];
   }
 });
 
@@ -666,12 +795,25 @@ if (typeof messaging !== 'undefined' && !window.__ppamForegroundListenerRegister
 
 let allShiftsData = [];
 let dayManagersCache = {};
+let dayManagersLoaded = false;
+let dayManagersLoadPromise = null;
 
-async function loadDayManagers() {
-    try {
-        const doc = await db.collection('settings').doc('dayManagers').get();
-        if (doc.exists) dayManagersCache = doc.data();
-    } catch(e) { console.error("Error loading day managers", e); }
+async function loadDayManagers(forceReload = false) {
+    if (dayManagersLoaded && !forceReload) return dayManagersCache;
+    if (dayManagersLoadPromise && !forceReload) return dayManagersLoadPromise;
+    dayManagersLoadPromise = (async () => {
+        try {
+            const doc = await db.collection('settings').doc('dayManagers').get();
+            if (doc.exists) dayManagersCache = doc.data() || {};
+            dayManagersLoaded = true;
+        } catch(e) {
+            console.error("Error loading day managers", e);
+        } finally {
+            dayManagersLoadPromise = null;
+        }
+        return dayManagersCache;
+    })();
+    return dayManagersLoadPromise;
 }
 
 function getShiftContactHtml(shift) {
@@ -684,16 +826,17 @@ function getShiftContactHtml(shift) {
 
     if (localManagerId) {
         const mgr = publisherCache[localManagerId];
+        const safeMgrName = escapeHtml(mgr.name);
         if (mgr.phone) {
             const msg = encodeURIComponent(`Hola ${mgr.name}, te escribo sobre el turno en ${shift.location} de las ${shift.time}.`);
             let cleanPhone = mgr.phone.replace(/\D/g, ''); // Extract digits
             // Graceful fallback for legacy numbers missing the country code (assuming Paraguay +595)
             if (cleanPhone.startsWith('09')) cleanPhone = '595' + cleanPhone.substring(1);
-            else if (cleanPhone.startsWith('9')) cleanPhone = '595' + cleanPhone;
+            else if (cleanPhone.startsWith('9') && cleanPhone.length === 9) cleanPhone = '595' + cleanPhone;
 
-            contactHtml = `<a href="https://wa.me/${cleanPhone}?text=${msg}" target="_blank" style="display:inline-flex; align-items:center; gap:6px; background:transparent; border:1px solid #5d7aa9; color:#5d7aa9; padding:4px 10px; border-radius:12px; font-size:0.85em; font-weight:600; text-decoration:none; margin-top:5px; transition:all 0.2s;"><svg style="width:14px; height:14px; fill:#5d7aa9;" viewBox="0 0 24 24"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51a12.8 12.8 0 0 0-.57-.01c-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 0 1-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 0 1-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 0 1 2.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0 0 12.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 0 0 5.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 0 0-3.48-8.413Z"/></svg> Encargado: ${mgr.name}</a>`;
+            contactHtml = `<a href="https://wa.me/${cleanPhone}?text=${msg}" target="_blank" rel="noopener noreferrer" style="display:inline-flex; align-items:center; gap:6px; background:transparent; border:1px solid #5d7aa9; color:#5d7aa9; padding:4px 10px; border-radius:12px; font-size:0.85em; font-weight:600; text-decoration:none; margin-top:5px; transition:all 0.2s;"><svg style="width:14px; height:14px; fill:#5d7aa9;" viewBox="0 0 24 24"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51a12.8 12.8 0 0 0-.57-.01c-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 0 1-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 0 1-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 0 1 2.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0 0 12.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 0 0 5.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 0 0-3.48-8.413Z"/></svg> Encargado: ${safeMgrName}</a>`;
         } else {
-            contactHtml = `<span style="display:inline-flex; align-items:center; gap:5px; background:#f0f0f0; color:#555; padding:4px 10px; border-radius:12px; font-size:0.85em; margin-top:5px; font-weight:600;"><span class="material-symbols-outlined" style="font-size:14px;">local_police</span> Encargado: ${mgr.name}</span>`;
+            contactHtml = `<span style="display:inline-flex; align-items:center; gap:5px; background:#f0f0f0; color:#555; padding:4px 10px; border-radius:12px; font-size:0.85em; margin-top:5px; font-weight:600;"><span class="material-symbols-outlined" style="font-size:14px;">local_police</span> Encargado: ${safeMgrName}</span>`;
         }
         return contactHtml; // If ANY local manager is found, return it and stop.
     }
@@ -711,15 +854,16 @@ function getShiftContactHtml(shift) {
     const dayManagerId = dayManagersCache[dayName];
     if (dayManagerId && publisherCache[dayManagerId]) {
         const mgr = publisherCache[dayManagerId];
+        const safeMgrName = escapeHtml(mgr.name);
         if (mgr.phone) {
             const msg = encodeURIComponent(`Hola ${mgr.name}, te escribo sobre el turno en ${shift.location} de las ${shift.time} (${shift.date}).`);
             let cleanPhone = mgr.phone.replace(/\D/g, '');
             if (cleanPhone.startsWith('09')) cleanPhone = '595' + cleanPhone.substring(1);
-            else if (cleanPhone.startsWith('9')) cleanPhone = '595' + cleanPhone;
+            else if (cleanPhone.startsWith('9') && cleanPhone.length === 9) cleanPhone = '595' + cleanPhone;
 
-            contactHtml = `<a href="https://wa.me/${cleanPhone}?text=${msg}" target="_blank" style="display:inline-flex; align-items:center; gap:6px; background:transparent; border:1px solid #28a745; color:#28a745; padding:4px 10px; border-radius:12px; font-size:0.85em; font-weight:600; text-decoration:none; margin-top:5px; transition:all 0.2s;"><svg style="width:14px; height:14px; fill:#28a745;" viewBox="0 0 24 24"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51a12.8 12.8 0 0 0-.57-.01c-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 0 1-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 0 1-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 0 1 2.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0 0 12.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 0 0 5.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 0 0-3.48-8.413Z"/></svg> Encargado: ${mgr.name}</a>`;
+            contactHtml = `<a href="https://wa.me/${cleanPhone}?text=${msg}" target="_blank" rel="noopener noreferrer" style="display:inline-flex; align-items:center; gap:6px; background:transparent; border:1px solid #28a745; color:#28a745; padding:4px 10px; border-radius:12px; font-size:0.85em; font-weight:600; text-decoration:none; margin-top:5px; transition:all 0.2s;"><svg style="width:14px; height:14px; fill:#28a745;" viewBox="0 0 24 24"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51a12.8 12.8 0 0 0-.57-.01c-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 0 1-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 0 1-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 0 1 2.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0 0 12.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 0 0 5.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 0 0-3.48-8.413Z"/></svg> Encargado: ${safeMgrName}</a>`;
         } else {
-            contactHtml = `<span style="display:inline-flex; align-items:center; gap:5px; background:#f0f0f0; color:#555; padding:4px 10px; border-radius:12px; font-size:0.85em; margin-top:5px; font-weight:600;"><span class="material-symbols-outlined" style="font-size:14px;">support_agent</span> Encargado: ${mgr.name}</span>`;
+            contactHtml = `<span style="display:inline-flex; align-items:center; gap:5px; background:#f0f0f0; color:#555; padding:4px 10px; border-radius:12px; font-size:0.85em; margin-top:5px; font-weight:600;"><span class="material-symbols-outlined" style="font-size:14px;">support_agent</span> Encargado: ${safeMgrName}</span>`;
         }
     }
 
@@ -747,6 +891,13 @@ async function loadShifts() {
     const shiftsSnapshot = await db.collection('shifts').orderBy('date').get();
     container.innerHTML = ''; allShiftsData = [];
     shiftsSnapshot.forEach(doc => { let shift = doc.data(); shift.id = doc.id; allShiftsData.push(shift); });
+    allShiftsData.sort((a, b) => {
+      const dateCmp = (a.date || '').localeCompare(b.date || '');
+      if (dateCmp !== 0) return dateCmp;
+      const ra = parseTimeRangeMinutes(a.time);
+      const rb = parseTimeRangeMinutes(b.time);
+      return (ra ? ra.start : 0) - (rb ? rb.start : 0);
+    });
     filterAllShifts();
   } catch (error) { container.innerHTML = '<p style="color:#dc3545; text-align:center;">Error al cargar el programa.</p>'; }
 }
@@ -757,16 +908,21 @@ function renderAllShifts(shifts) {
   if(shifts.length === 0) { container.innerHTML = '<p style="text-align:center; color:#666;">No hay turnos programados.</p>'; return; }
   shifts.forEach(shift => {
     const realParticipants = (shift.participants || []).filter(id => id && id !== 'Disponible');
-    const participantNames = realParticipants.map(id => publisherCache[id]?.name || 'Desconocido');
+    const participantNames = realParticipants.map(id => escapeHtml(publisherCache[id]?.name || 'Desconocido'));
     const capacity = shift.capacity || 2;
     const freeCount = Math.max(0, capacity - realParticipants.length);
     const participantsDisplay = participantNames.length > 0
       ? participantNames.join(', ') + (freeCount > 0 ? ` <span style="color:#28a745; font-weight:600; font-size:0.88em;">(${freeCount} libre${freeCount > 1 ? 's' : ''})</span>` : '')
       : `<span style="color:#888; font-style:italic;">Vacío (${capacity} lugares libres)</span>`;
     const contactHtml = getShiftContactHtml(shift);
+    const safeLoc = escapeHtml(shift.location);
+    const safeTime = escapeHtml(shift.time);
+    const safeLocJs = escapeJsSingleQuoted(shift.location || '');
+    const safeLocIdJs = escapeJsSingleQuoted(shift.locationId || '');
+    const safeShiftIdJs = escapeJsSingleQuoted(shift.id || '');
     const adminEditHtml = isCurrentUserAdmin ? `
       <div style="margin-top: 8px; padding-top: 8px; border-top: 1px dashed #e2e8f0; display: flex; justify-content: flex-end;">
-        <button type="button" onclick="openQuickLiveShiftEditModal('${shift.id}')" style="background: #eef4ff; color: #2c5282; border: 1px solid #cdddf7; padding: 5px 11px; border-radius: 6px; font-size: 0.84em; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;">
+        <button type="button" onclick="openQuickLiveShiftEditModal('${safeShiftIdJs}')" style="background: #eef4ff; color: #2c5282; border: 1px solid #cdddf7; padding: 5px 11px; border-radius: 6px; font-size: 0.84em; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;">
           <span class="material-symbols-outlined" style="font-size: 16px;">manage_accounts</span> Editar Participantes
         </button>
       </div>
@@ -776,11 +932,11 @@ function renderAllShifts(shifts) {
     shiftCard.innerHTML = `
       <div class="shift-card-header">
         <h4 class="shift-card-title"><span class="material-symbols-outlined" style="font-size: 1.1em; vertical-align: -3px; margin-right: 5px; color: #5d7aa9;">event</span>${formatSpanishDate(shift.date)}</h4>
-        <span class="shift-card-time"><span class="material-symbols-outlined" style="font-size: 1.1em; vertical-align: -3px; margin-right: 5px; color: #666;">schedule</span>${shift.time}</span>
+        <span class="shift-card-time"><span class="material-symbols-outlined" style="font-size: 1.1em; vertical-align: -3px; margin-right: 5px; color: #666;">schedule</span>${safeTime}</span>
       </div>
       <p class="shift-card-detail" style="display:flex; justify-content:space-between; align-items:center;">
-          <span><span class="material-symbols-outlined" style="font-size: 1.2em; color: #dc3545; vertical-align:-3px;">location_on</span> <strong>${shift.location}</strong></span>
-          <button onclick="openLocationInfoModal('${shift.locationId}', '${shift.location}')" style="background:none; border:none; color:#5d7aa9; font-size:0.9em; font-weight:bold; cursor:pointer; display:flex; align-items:center; gap:3px;"><span class="material-symbols-outlined" style="font-size:1.1em;">info</span> Info</button>
+          <span><span class="material-symbols-outlined" style="font-size: 1.2em; color: #dc3545; vertical-align:-3px;">location_on</span> <strong>${safeLoc}</strong></span>
+          <button onclick="openLocationInfoModal('${safeLocIdJs}', '${safeLocJs}')" style="background:none; border:none; color:#5d7aa9; font-size:0.9em; font-weight:bold; cursor:pointer; display:flex; align-items:center; gap:3px;"><span class="material-symbols-outlined" style="font-size:1.1em;">info</span> Info</button>
       </p>
       <p class="shift-card-detail"><span class="material-symbols-outlined" style="font-size: 1.2em; color: #6c757d;">group</span> <span>${participantsDisplay}</span></p>
       ${contactHtml}
@@ -844,13 +1000,15 @@ function formatWhatsAppPhone(rawPhone) {
 function getAvatarHtml(pubId, sizePx = 36) {
   const pub = publisherCache[pubId] || {};
   const name = pub.name || 'Publicador';
-  const photoUrl = pub.photoUrl || '';
-  const initials = getInitials(name);
+  const safePhotoUrl = sanitizeImageUrl(pub.photoUrl || '');
+  const initials = escapeHtml(getInitials(name));
   const bg = getAvatarColor(pubId || name);
+  const safeNameAttr = escapeHtml(name);
+  const safePubIdJs = escapeJsSingleQuoted(pubId || '');
 
-  if (photoUrl) {
-    return `<button type="button" onclick="openPhotoPreviewModal('${pubId}')" title="Ver foto de ${name.replace(/"/g, '&quot;')}" style="width:${sizePx}px; height:${sizePx}px; border-radius:50%; padding:0; border:2px solid #dce4ee; overflow:hidden; cursor:pointer; background:#eee; flex-shrink:0; display:inline-flex; align-items:center; justify-content:center; box-shadow:0 1px 4px rgba(0,0,0,0.1);">
-      <img src="${photoUrl}" alt="${initials}" style="width:100%; height:100%; object-fit:cover; display:block;">
+  if (safePhotoUrl) {
+    return `<button type="button" onclick="openPhotoPreviewModal('${safePubIdJs}')" title="Ver foto de ${safeNameAttr}" style="width:${sizePx}px; height:${sizePx}px; border-radius:50%; padding:0; border:2px solid #dce4ee; overflow:hidden; cursor:pointer; background:#eee; flex-shrink:0; display:inline-flex; align-items:center; justify-content:center; box-shadow:0 1px 4px rgba(0,0,0,0.1);">
+      <img src="${escapeHtml(safePhotoUrl)}" alt="${initials}" style="width:100%; height:100%; object-fit:cover; display:block;">
     </button>`;
   }
 
@@ -859,11 +1017,12 @@ function getAvatarHtml(pubId, sizePx = 36) {
 
 function openPhotoPreviewModal(pubId) {
   const pub = publisherCache[pubId];
-  const photoUrl = (pub && pub.photoUrl) || (pubId === currentUserPublisherId && currentPubData?.photoUrl) || '';
-  if (!photoUrl) return;
+  const rawPhotoUrl = (pub && pub.photoUrl) || (pubId === currentUserPublisherId && currentPubData?.photoUrl) || '';
+  const safePhotoUrl = sanitizeImageUrl(rawPhotoUrl);
+  if (!safePhotoUrl) return;
   const displayName = (pub && pub.name) || `${currentPubData?.firstName || ''} ${currentPubData?.lastName || ''}`.trim() || 'Foto de Perfil';
   document.getElementById('photo-preview-title').innerText = displayName;
-  document.getElementById('photo-preview-img').src = photoUrl;
+  document.getElementById('photo-preview-img').src = safePhotoUrl;
   document.getElementById('photo-preview-modal').style.display = 'flex';
 }
 
@@ -900,7 +1059,7 @@ function getPartnerRowsHtmlForMisTurnos(shift) {
         ${avatarHtml}
         <div style="display:flex; flex-direction:column; min-width:0;">
           <span style="font-size:0.75em; color:#6c757d; text-transform:uppercase; letter-spacing:0.3px; font-weight:600;">Compañero(a)</span>
-          <strong style="color:#2d3748; font-size:0.95em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${p.name}</strong>
+          <strong style="color:#2d3748; font-size:0.95em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(p.name)}</strong>
         </div>
         ${waBtnHtml}
       </div>
@@ -943,7 +1102,9 @@ async function fetchEncarnacionWeather() {
         });
         return encarnacionWeatherCache;
       }
+      encarnacionWeatherLoading = null;
     } catch (e) {
+      encarnacionWeatherLoading = null;
       console.warn('Weather forecast unavailable:', e);
     }
     return null;
@@ -1173,13 +1334,22 @@ function getMyReportForShift(shift) {
 
 async function loadMyShifts() {
   if (!currentUserPublisherId) return;
+  const renderSeq = ++loadMyShiftsRenderSeq;
   const container = document.getElementById('mine-container');
   container.innerHTML = '<p style="text-align:center; color:#666;">Buscando tus turnos...</p>';
   try {
     fetchEncarnacionWeather();
     const todayStr = getTodayString();
     const cutoffStr = getDaysAgoString(14);
-    const shiftsSnapshot = await db.collection('shifts').where('participants', 'array-contains', currentUserPublisherId).get();
+    const [shiftsSnapshot] = await Promise.all([
+      db.collection('shifts').where('participants', 'array-contains', currentUserPublisherId).get(),
+      loadDayManagers(),
+      ensurePublishedMonthlyHighlightsLoaded(),
+      ensureClientNotificationScenariosLoaded()
+    ]);
+
+    if (renderSeq !== loadMyShiftsRenderSeq) return;
+
     myCurrentShifts = [];
     myAllAssignedShifts = [];
     const recentFinishedShifts = [];
@@ -1220,9 +1390,17 @@ async function loadMyShifts() {
       container.appendChild(previewBar);
     }
 
-    myCurrentShifts.sort((a, b) => a.date.localeCompare(b.date) || (a.time || '').localeCompare(b.time || ''));
-    recentFinishedShifts.sort((a, b) => b.date.localeCompare(a.date) || (b.time || '').localeCompare(a.time || ''));
-    allFinishedShifts.sort((a, b) => b.date.localeCompare(a.date) || (b.time || '').localeCompare(a.time || ''));
+    const sortByDateAndTimeAsc = (a, b) => {
+      const dateCmp = (a.date || '').localeCompare(b.date || '');
+      if (dateCmp !== 0) return dateCmp;
+      const ra = parseTimeRangeMinutes(a.time);
+      const rb = parseTimeRangeMinutes(b.time);
+      return (ra ? ra.start : 0) - (rb ? rb.start : 0);
+    };
+    const sortByDateAndTimeDesc = (a, b) => sortByDateAndTimeAsc(b, a);
+    myCurrentShifts.sort(sortByDateAndTimeAsc);
+    recentFinishedShifts.sort(sortByDateAndTimeDesc);
+    allFinishedShifts.sort(sortByDateAndTimeDesc);
 
     // If the user's account is currently marked as Inactive, show a helpful banner with a 1-click Reactivate button
     if (currentPubData && currentPubData.isInactive) {
@@ -1244,7 +1422,6 @@ async function loadMyShifts() {
     }
 
     // Show warm editorial Boletín Mensual card if Admin has published at least one edition
-    await ensurePublishedMonthlyHighlightsLoaded();
     const publishedHlKeys = getPublishedMonthlyHighlightKeys();
     if (publishedHlKeys.length > 0) {
       const latestKey = publishedHlKeys[0];
@@ -1307,32 +1484,39 @@ async function loadMyShifts() {
         const partnerRowsHtml = getPartnerRowsHtmlForMisTurnos(shift);
         const contactHtml = getShiftContactHtml(shift);
         const weatherHtml = getShiftWeatherBadgeHtml(shift);
+        const safeLoc = escapeHtml(shift.location);
+        const safeTime = escapeHtml(shift.time);
+        const safeShiftIdJs = escapeJsSingleQuoted(shift.id || '');
+        const safeLocIdJs = escapeJsSingleQuoted(shift.locationId || '');
+        const safeLocJs = escapeJsSingleQuoted(shift.location || '');
+        const safeDateJs = escapeJsSingleQuoted(shift.date || '');
+        const safeTimeJs = escapeJsSingleQuoted(shift.time || '');
         const shiftCard = document.createElement('div');
         shiftCard.className = 'shift-card mine';
         shiftCard.innerHTML = `
           <div class="shift-card-header" style="flex-wrap:wrap; gap:6px;">
             <h4 class="shift-card-title" style="color:#2c5282;"><span class="material-symbols-outlined" style="font-size: 1.1em; vertical-align: -3px; margin-right: 5px;">event</span>${formatSpanishDate(shift.date)}</h4>
             <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-              <span data-weather-shift-id="${shift.id}">${weatherHtml}</span>
-              <span class="shift-card-time"><span class="material-symbols-outlined" style="font-size: 1.1em; vertical-align: -3px; margin-right: 5px;">schedule</span>${shift.time}</span>
+              <span data-weather-shift-id="${escapeHtml(shift.id)}">${weatherHtml}</span>
+              <span class="shift-card-time"><span class="material-symbols-outlined" style="font-size: 1.1em; vertical-align: -3px; margin-right: 5px;">schedule</span>${safeTime}</span>
             </div>
           </div>
           <p class="shift-card-detail" style="display:flex; justify-content:space-between; align-items:center;">
-            <span><span class="material-symbols-outlined" style="font-size: 1.2em; color: #dc3545; vertical-align:-3px;">location_on</span> <strong>${shift.location}</strong></span>
-            <button onclick="openLocationInfoModal('${shift.locationId}', '${shift.location}')" style="background:none; border:none; color:#2c5282; font-size:0.9em; font-weight:bold; cursor:pointer; display:flex; align-items:center; gap:3px;"><span class="material-symbols-outlined" style="font-size:1.1em;">info</span> Info</button>
+            <span><span class="material-symbols-outlined" style="font-size: 1.2em; color: #dc3545; vertical-align:-3px;">location_on</span> <strong>${safeLoc}</strong></span>
+            <button onclick="openLocationInfoModal('${safeLocIdJs}', '${safeLocJs}')" style="background:none; border:none; color:#2c5282; font-size:0.9em; font-weight:bold; cursor:pointer; display:flex; align-items:center; gap:3px;"><span class="material-symbols-outlined" style="font-size:1.1em;">info</span> Info</button>
           </p>
           ${partnerRowsHtml}
           ${contactHtml}
           <div class="card-actions" style="margin-top: 15px; border-top: 1px solid #f0f0f0; padding-top: 10px; display: flex; gap: 8px; flex-wrap: wrap;">
-             <button type="button" onclick="openCalendarModal('${shift.id}')" class="btn-action" style="flex: 1; min-width: 130px; background: #eef4ff; color: #2c5282; border: 1px solid #cdddf7;">
+             <button type="button" onclick="openCalendarModal('${safeShiftIdJs}')" class="btn-action" style="flex: 1; min-width: 130px; background: #eef4ff; color: #2c5282; border: 1px solid #cdddf7;">
                <span class="material-symbols-outlined" style="font-size: 18px;">calendar_add_on</span> Agendar
              </button>
              ${isCurrentUserAdmin ? `
-             <button type="button" onclick="openQuickLiveShiftEditModal('${shift.id}')" class="btn-action" style="flex: 1; min-width: 130px; background: #f8fafd; color: #2c5282; border: 1px solid #cbd5e0;">
+             <button type="button" onclick="openQuickLiveShiftEditModal('${safeShiftIdJs}')" class="btn-action" style="flex: 1; min-width: 130px; background: #f8fafd; color: #2c5282; border: 1px solid #cbd5e0;">
                <span class="material-symbols-outlined" style="font-size: 18px;">manage_accounts</span> Editar Turno
              </button>
              ` : ''}
-             <button type="button" onclick="attemptCancel('${shift.id}', '${shift.date}', '${shift.time}', '${shift.location}')" class="btn-action btn-danger" style="flex: 1; min-width: 130px;">
+             <button type="button" onclick="attemptCancel('${safeShiftIdJs}', '${safeDateJs}', '${safeTimeJs}', '${safeLocJs}')" class="btn-action btn-danger" style="flex: 1; min-width: 130px;">
                Cancelar Turno
              </button>
           </div>
@@ -1364,6 +1548,7 @@ async function loadMyShifts() {
         let reportSummaryHtml = '';
         let actionBtnHtml = '';
         if (myReport) {
+          const safeComments = myReport.comments ? escapeHtml(myReport.comments) : '';
           if (repStatus === 'cancelled') {
             reportSummaryHtml = `
               <div style="background: #fff5f5; border: 1px solid #f5c6cb; border-radius: 8px; padding: 10px 12px; margin-top: 6px; font-size: 0.9em; color: #721c24;">
@@ -1371,7 +1556,7 @@ async function loadMyShifts() {
                   <span class="material-symbols-outlined" style="font-size: 16px; color: #dc3545;">cancel</span>
                   Turno reportado como cancelado
                 </div>
-                ${myReport.comments ? `<p style="margin: 5px 0 0 0; color: #721c24; font-style: italic;">"${myReport.comments}"</p>` : ''}
+                ${safeComments ? `<p style="margin: 5px 0 0 0; color: #721c24; font-style: italic;">"${safeComments}"</p>` : ''}
               </div>
             `;
           } else if (repStatus === 'partner') {
@@ -1381,7 +1566,7 @@ async function loadMyShifts() {
                   <span class="material-symbols-outlined" style="font-size: 16px; color: #5d7aa9;">group</span>
                   Informe enviado por tu compañero(a)
                 </div>
-                ${myReport.comments ? `<p style="margin: 5px 0 0 0; color: #2c5282; font-style: italic;">"${myReport.comments}"</p>` : ''}
+                ${safeComments ? `<p style="margin: 5px 0 0 0; color: #2c5282; font-style: italic;">"${safeComments}"</p>` : ''}
               </div>
             `;
           } else {
@@ -1391,7 +1576,7 @@ async function loadMyShifts() {
                   <span class="material-symbols-outlined" style="font-size: 16px; color: #28a745;">check_circle</span>
                   Informe enviado • Interacciones: ${myReport.interactions ?? 0}
                 </div>
-                ${myReport.comments ? `<p style="margin: 5px 0 0 0; color: #2d5738; font-style: italic;">"${myReport.comments}"</p>` : ''}
+                ${safeComments ? `<p style="margin: 5px 0 0 0; color: #2d5738; font-style: italic;">"${safeComments}"</p>` : ''}
               </div>
             `;
           }
@@ -1403,10 +1588,10 @@ async function loadMyShifts() {
         shiftCard.innerHTML = `
           <div class="shift-card-header">
             <h4 class="shift-card-title" style="color:#333;"><span class="material-symbols-outlined" style="font-size: 1.1em; vertical-align: -3px; margin-right: 5px; color: ${borderColor};">event_available</span>${formatSpanishDate(shift.date)}</h4>
-            <span class="shift-card-time"><span class="material-symbols-outlined" style="font-size: 1.1em; vertical-align: -3px; margin-right: 5px;">schedule</span>${shift.time}</span>
+            <span class="shift-card-time"><span class="material-symbols-outlined" style="font-size: 1.1em; vertical-align: -3px; margin-right: 5px;">schedule</span>${escapeHtml(shift.time)}</span>
           </div>
           <p class="shift-card-detail">
-            <span class="material-symbols-outlined" style="font-size: 1.2em; color: #dc3545;">location_on</span> <strong>${shift.location}</strong>
+            <span class="material-symbols-outlined" style="font-size: 1.2em; color: #dc3545;">location_on</span> <strong>${escapeHtml(shift.location)}</strong>
           </p>
           ${partnerRowsHtml}
           ${reportSummaryHtml}
@@ -1456,13 +1641,13 @@ async function loadMyShifts() {
         return `
           <div style="background:#f8fafc; border:1px solid #e9eef5; border-left:4px solid ${leftColor}; border-radius:8px; padding:11px 14px; display:flex; flex-direction:column; gap:4px;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-              <strong style="color:#2c5282; font-size:0.93em;">${formatSpanishDate(s.date)} • ${s.time}</strong>
+              <strong style="color:#2c5282; font-size:0.93em;">${formatSpanishDate(s.date)} • ${escapeHtml(s.time)}</strong>
               ${repBadge}
             </div>
             <div style="font-size:0.86em; color:#4a5568;">
-              📍 <strong>${s.location}</strong> &nbsp;|&nbsp; 👥 Con: ${partnerText}
+              📍 <strong>${escapeHtml(s.location)}</strong> &nbsp;|&nbsp; 👥 Con: ${escapeHtml(partnerText)}
             </div>
-            ${rep && rep.comments ? `<div style="font-size:0.84em; color:#2d5738; font-style:italic; margin-top:2px;">"${rep.comments}"</div>` : ''}
+            ${rep && rep.comments ? `<div style="font-size:0.84em; color:#2d5738; font-style:italic; margin-top:2px;">"${escapeHtml(rep.comments)}"</div>` : ''}
           </div>
         `;
       }).join('');
@@ -1657,11 +1842,17 @@ async function saveShiftReport() {
 }
 
 async function attemptCancel(shiftId, dateStr, timeStr, locationName) {
-  const startTime = timeStr.split('-')[0].trim();
-  const shiftDateTime = new Date(`${dateStr}T${startTime}:00`);
+  const startMatch = String(timeStr || '').match(/(\d{1,2}):(\d{2})/);
+  const paddedStart = startMatch
+    ? `${String(startMatch[1]).padStart(2, '0')}:${startMatch[2]}`
+    : '00:00';
+  const shiftDateTime = new Date(`${dateStr}T${paddedStart}:00`);
   const now = new Date();
 
-  if (((shiftDateTime - now) / (1000 * 60 * 60)) < 24) { showToast("No puedes cancelar con menos de 24 horas. Comunícate con los encargados.", "error"); return; }
+  if (isNaN(shiftDateTime.getTime()) || ((shiftDateTime - now) / (1000 * 60 * 60)) < 24) {
+    showToast("No puedes cancelar con menos de 24 horas. Comunícate con los encargados.", "error");
+    return;
+  }
 
   const isConfirmed = await showConfirm(`¿Estás seguro de que deseas cancelar tu turno el ${formatSpanishDate(dateStr)}?`, "Cancelar Turno", "#dc3545");
   if(!isConfirmed) return;
@@ -1674,10 +1865,18 @@ async function attemptCancel(shiftId, dateStr, timeStr, locationName) {
     let currentParticipants = shiftData.participants || [];
     currentParticipants = currentParticipants.filter(id => id !== currentUserPublisherId);
 
-    // Only update participants on shifts/{shiftId} to comply with Firestore Security Rules
-    await shiftRef.update({
-      participants: currentParticipants
-    });
+    try {
+      await shiftRef.update({
+        participants: currentParticipants,
+        lastModifiedByPubId: currentUserPublisherId
+      });
+    } catch (ruleErr) {
+      if (ruleErr && ruleErr.code === 'permission-denied') {
+        await shiftRef.update({ participants: currentParticipants });
+      } else {
+        throw ruleErr;
+      }
+    }
 
     // Preserve any existing legacy lastCancelledShift and increment cancellation count on publishers/{id}
     const pubRef = db.collection('publishers').doc(currentUserPublisherId);
@@ -1749,7 +1948,10 @@ async function loadAvailableShifts() {
   container.innerHTML = '<p style="text-align:center; color:#666;">Buscando espacios libres...</p>';
   try {
     const todayStr = getTodayString();
-    const shiftsSnapshot = await db.collection('shifts').orderBy('date').get();
+    const [shiftsSnapshot] = await Promise.all([
+      db.collection('shifts').orderBy('date').get(),
+      loadDayManagers()
+    ]);
     let openShifts = [];
     shiftsSnapshot.forEach(doc => {
       let shift = doc.data(); shift.id = doc.id;
@@ -1758,9 +1960,17 @@ async function loadAvailableShifts() {
       const realParticipants = participants.filter(id => id && id !== "Disponible");
 
       const alreadyInShift = currentUserPublisherId ? realParticipants.includes(currentUserPublisherId) : false;
-      if (realParticipants.length < capacity && (!alreadyInShift || isCurrentUserAdmin) && shift.date >= todayStr) {
+      if (realParticipants.length < capacity && (!alreadyInShift || isCurrentUserAdmin) && shift.date >= todayStr && !isShiftFinished(shift)) {
           openShifts.push(shift);
       }
+    });
+
+    openShifts.sort((a, b) => {
+      const dateCmp = (a.date || '').localeCompare(b.date || '');
+      if (dateCmp !== 0) return dateCmp;
+      const ra = parseTimeRangeMinutes(a.time);
+      const rb = parseTimeRangeMinutes(b.time);
+      return (ra ? ra.start : 0) - (rb ? rb.start : 0);
     });
 
     if (openShifts.length === 0) { container.innerHTML = '<div style="text-align:center; padding: 30px 10px; background: white; border-radius: 10px; border: 1px dashed #ccc;"><p style="color:#666; margin:0;">No hay turnos libres en este momento.</p></div>'; return; }
@@ -1768,11 +1978,16 @@ async function loadAvailableShifts() {
     container.innerHTML = '';
     openShifts.forEach(shift => {
       const realParticipants = (shift.participants || []).filter(id => id && id !== "Disponible");
-      const names = realParticipants.map(id => publisherCache[id]?.name || 'Alguien').join(', ') || 'Vacío';
+      const names = realParticipants.map(id => escapeHtml(publisherCache[id]?.name || 'Alguien')).join(', ') || 'Vacío';
       const capacity = shift.capacity || 2;
       const availableSpots = capacity - realParticipants.length;
       const contactHtml = getShiftContactHtml(shift);
       const alreadyInShift = currentUserPublisherId ? realParticipants.includes(currentUserPublisherId) : false;
+      const safeShiftIdJs = escapeJsSingleQuoted(shift.id || '');
+      const safeDateJs = escapeJsSingleQuoted(shift.date || '');
+      const safeTimeJs = escapeJsSingleQuoted(shift.time || '');
+      const safeLocIdJs = escapeJsSingleQuoted(shift.locationId || '');
+      const safeLocJs = escapeJsSingleQuoted(shift.location || '');
 
       const card = document.createElement('div');
       card.className = 'shift-card open';
@@ -1781,21 +1996,21 @@ async function loadAvailableShifts() {
       if (currentUserPublisherId && !alreadyInShift) {
         actionButton = isTrainee
           ? `<button disabled class="btn-action" style="flex:1; min-width:140px; background:#e9ecef; color:#888; cursor:not-allowed; border: 1px solid #ddd;">Requiere Aprobación</button>`
-          : `<button onclick="claimShift('${shift.id}', '${shift.date}', '${shift.time}', ${capacity})" class="btn-action btn-success" style="flex:1; min-width:140px;"><span class="material-symbols-outlined" style="font-size:18px;">add</span> Tomar Turno</button>`;
+          : `<button onclick="claimShift('${safeShiftIdJs}', '${safeDateJs}', '${safeTimeJs}', ${capacity})" class="btn-action btn-success" style="flex:1; min-width:140px;"><span class="material-symbols-outlined" style="font-size:18px;">add</span> Tomar Turno</button>`;
       }
 
       const adminQuickAssignBtn = isCurrentUserAdmin
-        ? `<button type="button" onclick="openQuickLiveShiftEditModal('${shift.id}')" class="btn-action" style="flex:1; min-width:140px; background:#eef4ff; color:#2c5282; border:1px solid #cdddf7;"><span class="material-symbols-outlined" style="font-size:18px;">person_add</span> Asignar / Editar</button>`
+        ? `<button type="button" onclick="openQuickLiveShiftEditModal('${safeShiftIdJs}')" class="btn-action" style="flex:1; min-width:140px; background:#eef4ff; color:#2c5282; border:1px solid #cdddf7;"><span class="material-symbols-outlined" style="font-size:18px;">person_add</span> Asignar / Editar</button>`
         : '';
 
       card.innerHTML = `
         <div class="shift-card-header">
           <h4 class="shift-card-title" style="color:#28a745;"><span class="material-symbols-outlined" style="font-size: 1.1em; vertical-align: -3px; margin-right: 5px;">event</span>${formatSpanishDate(shift.date)}</h4>
-          <span class="shift-card-time"><span class="material-symbols-outlined" style="font-size: 1.1em; vertical-align: -3px; margin-right: 5px;">schedule</span>${shift.time}</span>
+          <span class="shift-card-time"><span class="material-symbols-outlined" style="font-size: 1.1em; vertical-align: -3px; margin-right: 5px;">schedule</span>${escapeHtml(shift.time)}</span>
         </div>
         <p class="shift-card-detail" style="display:flex; justify-content:space-between; align-items:center;">
-          <span><span class="material-symbols-outlined" style="font-size: 1.2em; color: #dc3545; vertical-align:-3px;">location_on</span> <strong>${shift.location}</strong></span>
-          <button onclick="openLocationInfoModal('${shift.locationId}', '${shift.location}')" style="background:none; border:none; color:#28a745; font-size:0.9em; font-weight:bold; cursor:pointer; display:flex; align-items:center; gap:3px;"><span class="material-symbols-outlined" style="font-size:1.1em;">info</span> Info</button>
+          <span><span class="material-symbols-outlined" style="font-size: 1.2em; color: #dc3545; vertical-align:-3px;">location_on</span> <strong>${escapeHtml(shift.location)}</strong></span>
+          <button onclick="openLocationInfoModal('${safeLocIdJs}', '${safeLocJs}')" style="background:none; border:none; color:#28a745; font-size:0.9em; font-weight:bold; cursor:pointer; display:flex; align-items:center; gap:3px;"><span class="material-symbols-outlined" style="font-size:1.1em;">info</span> Info</button>
         </p>
         <p class="shift-card-detail"><span class="material-symbols-outlined" style="font-size: 1.2em; color: #6c757d;">group</span> Actuales: ${names}</p>
         <p style="margin: 5px 0 0 0; font-size:0.85em; color:#666; display:flex; align-items:center; gap:5px;"><span class="material-symbols-outlined" style="font-size: 1.2em; color: #28a745;">person_add</span> Lugares libres: <strong>${availableSpots}</strong></p>
@@ -1811,15 +2026,20 @@ async function loadAvailableShifts() {
 }
 
 async function claimShift(shiftId, dateStr, timeStr, capacity) {
-  const [newStart, newEnd] = timeStr.split('-');
+  const newRange = parseTimeRangeMinutes(timeStr);
 
   // 1. Check for local time overlaps first
   for (let s of myCurrentShifts) {
     if (s.date === dateStr) {
-      const [myStart, myEnd] = s.time.split('-');
-      if (newStart < myEnd && myStart < newEnd) {
+      const myRange = parseTimeRangeMinutes(s.time);
+      if (newRange && myRange) {
+        if (newRange.start < myRange.end && myRange.start < newRange.end) {
           showToast("Este horario se superpone con un turno que ya tienes.", "error");
           return;
+        }
+      } else if ((s.time || '').trim() === (timeStr || '').trim()) {
+        showToast("Este horario se superpone con un turno que ya tienes.", "error");
+        return;
       }
     }
   }
@@ -1830,35 +2050,46 @@ async function claimShift(shiftId, dateStr, timeStr, capacity) {
   try {
     const shiftRef = db.collection('shifts').doc(shiftId);
 
-    // 2. Run the secure transaction
-    await db.runTransaction(async (transaction) => {
+    const runClaimTx = async (includeModifier) => {
+      await db.runTransaction(async (transaction) => {
         const docSnap = await transaction.get(shiftRef);
-        
         if (!docSnap.exists) {
-            throw new Error("El turno ya no existe.");
+          throw new Error("El turno ya no existe.");
         }
 
         let currentParticipants = docSnap.data().participants || [];
         const realParticipants = currentParticipants.filter(id => id && id !== "Disponible");
 
-        // Safety check inside the transaction
         if (realParticipants.length >= capacity) {
-            throw new Error("CAPACIDAD_LLENA");
+          throw new Error("CAPACIDAD_LLENA");
         }
         if (currentParticipants.includes(currentUserPublisherId)) {
-            throw new Error("Ya estás anotado en este turno.");
+          throw new Error("Ya estás anotado en este turno.");
         }
 
-        // Add user and commit update. Replace first "Disponible" if exists.
         const disponibleIndex = currentParticipants.indexOf("Disponible");
         if (disponibleIndex !== -1) {
-            currentParticipants[disponibleIndex] = currentUserPublisherId;
+          currentParticipants[disponibleIndex] = currentUserPublisherId;
         } else {
-            currentParticipants.push(currentUserPublisherId);
+          currentParticipants.push(currentUserPublisherId);
         }
 
-        transaction.update(shiftRef, { participants: currentParticipants });
-    });
+        const payload = includeModifier
+          ? { participants: currentParticipants, lastModifiedByPubId: currentUserPublisherId }
+          : { participants: currentParticipants };
+        transaction.update(shiftRef, payload);
+      });
+    };
+
+    try {
+      await runClaimTx(true);
+    } catch (ruleErr) {
+      if (ruleErr && ruleErr.code === 'permission-denied') {
+        await runClaimTx(false);
+      } else {
+        throw ruleErr;
+      }
+    }
 
     // 3. Success handling
     showToast("¡Turno agregado con éxito!");
@@ -1891,6 +2122,10 @@ async function loadAvailabilityForm() {
   const container = document.getElementById('availability-form-container');
   try {
     const pubDoc = await db.collection('publishers').doc(currentUserPublisherId).get();
+    if (!pubDoc.exists) {
+      container.innerHTML = '<p style="text-align:center; color:#dc3545;">No se encontró tu perfil de publicador.</p>';
+      return;
+    }
     const myAvail = pubDoc.data().availability || [];
     const locSnapshot = await db.collection('locations').where('isActive', '==', true).get();
     const daysOrder = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
@@ -1946,6 +2181,7 @@ async function loadAvailabilityForm() {
     if (!hasShifts) container.innerHTML = '<p style="text-align:center; color:#666;">No hay ubicaciones configuradas.</p>';
   } catch (error) {
       console.error("Error al cargar disponibilidad:", error);
+      if (container) container.innerHTML = '<p style="text-align:center; color:#dc3545;">Error al cargar tu disponibilidad. Intenta recargar la página.</p>';
   }
 }
 
@@ -1961,6 +2197,10 @@ async function saveAvailability() {
         availability: selected,
         lastProfileChange: new Date().toISOString()
     });
+    if (currentPubData) currentPubData.availability = selected;
+    if (publisherCache[currentUserPublisherId]) {
+        publisherCache[currentUserPublisherId].availability = selected;
+    }
     showToast("¡Horario guardado con éxito!");
   } catch (error) { showToast("Error al guardar tu horario.", "error"); }
 }
@@ -2038,16 +2278,17 @@ function renderProfileAvatarPreview() {
   if (!previewEl) return;
 
   const fullName = publisherCache[currentUserPublisherId]?.name || `${currentPubData?.firstName || ''} ${currentPubData?.lastName || ''}`.trim() || 'Mi Perfil';
-  const photoUrl = currentPubData?.photoUrl || publisherCache[currentUserPublisherId]?.photoUrl || '';
+  const rawPhotoUrl = currentPubData?.photoUrl || publisherCache[currentUserPublisherId]?.photoUrl || '';
+  const safePhotoUrl = sanitizeImageUrl(rawPhotoUrl);
 
   if (nameEl) nameEl.innerText = fullName;
 
-  if (photoUrl) {
+  if (safePhotoUrl) {
     previewEl.style.background = '#eee';
     previewEl.style.cursor = 'pointer';
     previewEl.title = 'Toca para ver tu foto en grande';
     previewEl.onclick = () => openPhotoPreviewModal(currentUserPublisherId);
-    previewEl.innerHTML = `<img src="${photoUrl}" alt="${getInitials(fullName)}" style="width:100%; height:100%; object-fit:cover; display:block;">`;
+    previewEl.innerHTML = `<img src="${escapeHtml(safePhotoUrl)}" alt="${escapeHtml(getInitials(fullName))}" style="width:100%; height:100%; object-fit:cover; display:block;">`;
     if (statusEl) statusEl.innerHTML = '<span style="color:#28a745; font-weight:600;">✓ Foto activa (toca la foto para verla en grande)</span>';
     if (removeBtn) removeBtn.style.display = 'inline-flex';
   } else {
@@ -2055,7 +2296,7 @@ function renderProfileAvatarPreview() {
     previewEl.style.cursor = 'default';
     previewEl.title = '';
     previewEl.onclick = null;
-    previewEl.innerHTML = `<span>${getInitials(fullName)}</span>`;
+    previewEl.innerHTML = `<span>${escapeHtml(getInitials(fullName))}</span>`;
     if (statusEl) statusEl.innerText = 'Sin foto personalizada (se muestran tus iniciales)';
     if (removeBtn) removeBtn.style.display = 'none';
   }
@@ -2106,10 +2347,18 @@ async function removeProfilePhoto() {
   if (!ok) return;
   try {
     try {
+      const cleanedMeta = Array.isArray(currentPubData?._metaAbsences)
+        ? currentPubData._metaAbsences.filter(m => m && m._metaType !== 'photo')
+        : [];
+      const realAbs = Array.isArray(myAbsences)
+        ? myAbsences.filter(item => item && !item._metaType && item.start && item.end)
+        : [];
       await db.collection('publishers').doc(currentUserPublisherId).update({
         photoUrl: '',
+        absences: [...realAbs, ...cleanedMeta],
         lastProfileChange: new Date().toISOString()
       });
+      if (currentPubData) currentPubData._metaAbsences = cleanedMeta;
     } catch (photoPermErr) {
       console.warn("Direct photoUrl removal rejected by rules; using absences fallback:", photoPermErr);
       await updatePublisherMetaViaAbsencesFallback(currentUserPublisherId, (metaList) => {
@@ -2332,6 +2581,17 @@ async function saveProfile() {
     };
 
     currentPubData = { ...currentPubData, ...profileData, absences: myAbsences, _metaAbsences: metaAbsences };
+    if (publisherCache[currentUserPublisherId]) {
+      publisherCache[currentUserPublisherId] = {
+        ...publisherCache[currentUserPublisherId],
+        phone: profileData.phone,
+        partner: profileData.partner,
+        partnerName: profileData.partnerName,
+        hardPair: profileData.hardPair,
+        maxShifts: profileData.maxShifts,
+        absences: [...myAbsences]
+      };
+    }
     checkProfileChanges();
     showToast("¡Perfil y ausencias actualizados con éxito!");
   } catch (error) {
@@ -2342,7 +2602,10 @@ async function saveProfile() {
 
 // --- LOCATION INFO MODAL ---
 async function openLocationInfoModal(locationId, locationName) {
-    if(!locationId) { showToast("No se encontró información de la ubicación."); return; }
+    if (!locationId || locationId === 'undefined' || locationId === 'null') {
+        showToast("No se encontró información de la ubicación.");
+        return;
+    }
 
     document.getElementById('location-info-modal').style.display = 'flex';
     document.getElementById('info-modal-title').innerText = locationName || 'Información de Ubicación';
@@ -2360,9 +2623,10 @@ async function openLocationInfoModal(locationId, locationName) {
         const loc = doc.data();
 
         // Render Maps Button
-        if(loc.mapsUrl) {
+        const safeMapsUrl = sanitizeHttpUrl(loc.mapsUrl);
+        if (safeMapsUrl) {
             document.getElementById('info-modal-map-btn-container').innerHTML = `
-                <a href="${loc.mapsUrl}" target="_blank" style="display: flex; align-items: center; justify-content: center; gap: 8px; background-color: #34a853; color: white; padding: 12px 20px; text-decoration: none; border-radius: 8px; font-weight: bold; font-size: 1.05em; box-shadow: 0 4px 6px rgba(0,0,0,0.1);">
+                <a href="${escapeHtml(safeMapsUrl)}" target="_blank" rel="noopener noreferrer" style="display: flex; align-items: center; justify-content: center; gap: 8px; background-color: #34a853; color: white; padding: 12px 20px; text-decoration: none; border-radius: 8px; font-weight: bold; font-size: 1.05em; box-shadow: 0 4px 6px rgba(0,0,0,0.1);">
                     <span class="material-symbols-outlined">map</span> Abrir en Google Maps
                 </a>
             `;
@@ -2372,7 +2636,7 @@ async function openLocationInfoModal(locationId, locationName) {
 
         // Render Info HTML
         if(loc.infoHtml && loc.infoHtml.trim() !== '') {
-            document.getElementById('info-modal-content').innerHTML = loc.infoHtml;
+            document.getElementById('info-modal-content').innerHTML = sanitizeRichHtml(loc.infoHtml);
 
             // Adjust any images in the quill HTML to be responsive
             const imgs = document.getElementById('info-modal-content').querySelectorAll('img');
@@ -3058,29 +3322,31 @@ function renderNotificationsList() {
         const timeLabel = formatNotificationTimeAgo(notif.createdAt);
 
         let actionBtnHtml = '';
+        const safeNotifIdJs = escapeJsSingleQuoted(notif.id || '');
+        const safeShiftIdJs = escapeJsSingleQuoted(notif.shiftId || '');
         if (notif.type === 'report_reminder' && notif.shiftId) {
             actionBtnHtml = `
-              <button type="button" onclick="handleNotificationReportClick('${notif.id}', '${notif.shiftId}')" style="margin-top: 8px; background: #f59f00; color: white; border: none; padding: 6px 12px; border-radius: 6px; font-size: 0.82em; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 5px;">
+              <button type="button" onclick="handleNotificationReportClick('${safeNotifIdJs}', '${safeShiftIdJs}')" style="margin-top: 8px; background: #f59f00; color: white; border: none; padding: 6px 12px; border-radius: 6px; font-size: 0.82em; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 5px;">
                 <span class="material-symbols-outlined" style="font-size: 16px;">edit_note</span> Llenar Informe de Turno
               </button>
             `;
         } else if (notif.type === 'schedule_published' || notif.type === 'shift_assigned' || notif.type === 'daily_reminder') {
             actionBtnHtml = `
-              <button type="button" onclick="handleNotificationGoToShifts('${notif.id}')" style="margin-top: 8px; background: #eef4ff; color: #2c5282; border: 1px solid #cdddf7; padding: 5px 11px; border-radius: 6px; font-size: 0.8em; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;">
+              <button type="button" onclick="handleNotificationGoToShifts('${safeNotifIdJs}')" style="margin-top: 8px; background: #eef4ff; color: #2c5282; border: 1px solid #cdddf7; padding: 5px 11px; border-radius: 6px; font-size: 0.8em; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;">
                 <span class="material-symbols-outlined" style="font-size: 15px;">calendar_today</span> Ver Mis Turnos
               </button>
             `;
         }
 
         return `
-          <div onclick="markNotificationAsRead('${notif.id}')" style="background: ${bg}; border: 1px solid ${border}; border-left: 4px solid ${accent}; border-radius: 10px; padding: 12px 14px; display: flex; gap: 11px; align-items: flex-start; cursor: pointer; transition: background 0.15s;">
+          <div onclick="markNotificationAsRead('${safeNotifIdJs}')" style="background: ${bg}; border: 1px solid ${border}; border-left: 4px solid ${accent}; border-radius: 10px; padding: 12px 14px; display: flex; gap: 11px; align-items: flex-start; cursor: pointer; transition: background 0.15s;">
             <span class="material-symbols-outlined" style="color: ${accent}; font-size: 22px; margin-top: 2px; flex-shrink: 0;">${icon}</span>
             <div style="flex: 1; min-width: 0;">
               <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;">
-                <strong style="color: #2d3748; font-size: 0.93em;">${notif.title || 'Notificación'}</strong>
-                <span style="font-size: 0.75em; color: #718096; white-space: nowrap;">${timeLabel}</span>
+                <strong style="color: #2d3748; font-size: 0.93em;">${escapeHtml(notif.title || 'Notificación')}</strong>
+                <span style="font-size: 0.75em; color: #718096; white-space: nowrap;">${escapeHtml(timeLabel)}</span>
               </div>
-              <p style="margin: 4px 0 0 0; color: #4a5568; font-size: 0.86em; line-height: 1.4;">${notif.body || ''}</p>
+              <p style="margin: 4px 0 0 0; color: #4a5568; font-size: 0.86em; line-height: 1.4;">${escapeHtml(notif.body || '')}</p>
               ${actionBtnHtml}
             </div>
             ${isUnread ? `<span title="No leída" style="width: 9px; height: 9px; border-radius: 50%; background: #0d6efd; flex-shrink: 0; margin-top: 6px;"></span>` : ''}
@@ -3159,11 +3425,11 @@ async function handleNotificationReportClick(notifId, shiftId) {
     closeNotificationsModal();
     if (currentAppMode === 'admin') {
         await switchAppMode('publisher');
+    } else if (!myAllAssignedShifts.some(s => s.id === shiftId)) {
+        await loadMyShifts();
     }
     switchTab('mine');
-    setTimeout(() => {
-        openShiftReportModal(shiftId);
-    }, 150);
+    openShiftReportModal(shiftId);
 }
 
 async function handleNotificationGoToShifts(notifId) {
@@ -3269,7 +3535,7 @@ async function checkAndTriggerClientPostShiftReminders(pendingShifts) {
         const alreadyInMemory = Array.isArray(userNotificationsCache) && userNotificationsCache.some(
             n => n.id === dedupeId || (n.type === 'report_reminder' && n.shiftId === shift.id)
         );
-        if (alreadyInMemory || localStorage.getItem(localDedupeKey)) {
+        if (alreadyInMemory || safeStorageGet(window.localStorage, localDedupeKey)) {
             continue;
         }
 
@@ -3296,13 +3562,13 @@ async function checkAndTriggerClientPostShiftReminders(pendingShifts) {
                     read: false,
                     createdAt: new Date().toISOString()
                 });
-                localStorage.setItem(localDedupeKey, '1');
-                if (!sessionStorage.getItem(sessionToastKey)) {
-                    sessionStorage.setItem(sessionToastKey, '1');
+                safeStorageSet(window.localStorage, localDedupeKey, '1');
+                if (!safeStorageGet(window.sessionStorage, sessionToastKey)) {
+                    safeStorageSet(window.sessionStorage, sessionToastKey, '1');
                     showToast(`📝 Recuerda llenar el informe de tu turno en ${shift.location} (${shift.time}).`, 'info');
                 }
             } else {
-                localStorage.setItem(localDedupeKey, '1');
+                safeStorageSet(window.localStorage, localDedupeKey, '1');
             }
         } catch (err) {
             console.warn("Could not create client post-shift reminder:", err);
@@ -3348,7 +3614,7 @@ async function checkAndTriggerClientDailyReminders(upcomingShifts) {
         const alreadyInMemory = Array.isArray(userNotificationsCache) && userNotificationsCache.some(
             n => n.id === dedupeId || (n.type === 'daily_reminder' && n.shiftId === shift.id)
         );
-        if (alreadyInMemory || localStorage.getItem(localDedupeKey)) {
+        if (alreadyInMemory || safeStorageGet(window.localStorage, localDedupeKey)) {
             continue;
         }
 
@@ -3365,8 +3631,14 @@ async function checkAndTriggerClientDailyReminders(upcomingShifts) {
                 const replaceDailyVars = (str) => {
                     let s = str;
                     if (daysBefore !== 1) {
-                        const timePhraseRegex = /(?:en\s+\d+\s+días\s*\(el\s*\{fecha\}\)|en\s+\d+\s+días\s*\(el\s*[^)]+\)|en\s+\d+\s+días|mañana|hoy)/i;
-                        s = s.replace(timePhraseRegex, cuandoPhrase);
+                        const timePhraseRegex = /(?:(?:de|en|por|a|esta|cada)\s+la\s+mañana\b|esta\s+mañana\b|cada\s+mañana\b)|\b(?:en\s+\d+\s+días\s*\(el\s*\{fecha\}\)|en\s+\d+\s+días\s*\(el\s*[^)]+\)|en\s+\d+\s+días|mañana|hoy)\b/gi;
+                        s = s.replace(timePhraseRegex, (match) => {
+                            if (/^(?:(?:de|en|por|a|esta|cada)\s+la\s+mañana|(?:esta|cada)\s+mañana)$/i.test(match)) {
+                                return match;
+                            }
+                            const isCap = match[0] === match[0].toUpperCase() && match[0] !== match[0].toLowerCase();
+                            return isCap ? (cuandoPhrase.charAt(0).toUpperCase() + cuandoPhrase.slice(1)) : cuandoPhrase;
+                        });
                     }
                     return s
                         .replace(/\{nombre\}/gi, firstName)
@@ -3385,9 +3657,9 @@ async function checkAndTriggerClientDailyReminders(upcomingShifts) {
                     read: false,
                     createdAt: new Date().toISOString()
                 });
-                localStorage.setItem(localDedupeKey, '1');
+                safeStorageSet(window.localStorage, localDedupeKey, '1');
             } else {
-                localStorage.setItem(localDedupeKey, '1');
+                safeStorageSet(window.localStorage, localDedupeKey, '1');
             }
         } catch (err) {
             console.warn("Could not create client daily reminder:", err);

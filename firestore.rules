@@ -6,19 +6,23 @@ service cloud.firestore {
 
     // Check if the user's document says role: 'admin'
     function isDbAdmin() {
-      return isSignedIn() && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
     }
     // Keep your master email admin active as a fallback
     function isEmailAdmin() {
-      return isSignedIn() && !request.auth.token.email.matches('.*@ppam\\.app');
+      return isSignedIn() && request.auth.token.email != null && !request.auth.token.email.matches('.*@ppam\\.app');
     }
 
-    function isAdmin() { return isDbAdmin() || isEmailAdmin(); }
+    function isAdmin() { return isEmailAdmin() || isDbAdmin(); }
     function isPublisher() { return isSignedIn(); }
 
     // Helper: Get the current user's publisherId from their user document
     function getMyPubId() {
-      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.publisherId;
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.publisherId
+        : null;
     }
 
     // Helper: Ensure the publisher is ONLY adding or removing their OWN ID from the participants array
@@ -42,7 +46,9 @@ service cloud.firestore {
       allow create, delete: if isAdmin(); 
       allow update: if isAdmin() || (
         isPublisher() && 
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['participants']) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['participants', 'lastModifiedByPubId']) &&
+        (!('lastModifiedByPubId' in request.resource.data.diff(resource.data).affectedKeys()) ||
+         request.resource.data.lastModifiedByPubId == getMyPubId()) &&
         isOnlyModifyingSelfInParticipants()
       );
     }
@@ -89,7 +95,7 @@ service cloud.firestore {
     match /notifications/{notifId} {
       allow read: if isAdmin() || (isSignedIn() && (resource == null || resource.data.publisherId == getMyPubId()));
       allow update, delete: if isAdmin() || (isSignedIn() && resource.data.publisherId == getMyPubId()); 
-      allow create: if isAdmin() || isPublisher() || isSignedIn(); 
+      allow create: if isAdmin() || (isSignedIn() && request.resource.data.publisherId == getMyPubId()); 
     }
 
     // 6. SETTINGS (Encargados del Día, etc.)

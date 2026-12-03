@@ -3,6 +3,8 @@
 <head>
   <link rel="manifest" href="manifest.json">
   <link rel="icon" type="image/png" href="icon.png">
+  <link rel="apple-touch-icon" href="icon-512.png">
+  <meta name="theme-color" content="#5d7aa9">
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>PPAM | Encarnación</title>
@@ -47,27 +49,6 @@
       .tab:hover { color: #333; background: #fafafa; }
       .tab.active { color: #5d7aa9; border-bottom: 3px solid #5d7aa9; background: #fff; }
 
-@media (max-width: 600px) {
-          /* Expand container to edges and remove body gaps */
-          body { padding: 0; }
-          .app-container { width: 100%; }
-
-          /* Make header and tabs flush with the screen corners */
-          .header { border-radius: 0; padding: 15px; }
-          .tabs { border-radius: 0; }
-
-          /* Reclaim space inside the cards and panels */
-          .shift-card { padding: 15px; border-radius: 0; border-right: none; border-left-width: 4px; }
-          .profile-panel { padding: 20px 15px; border-radius: 0; border-left: none; border-right: none; }
-          .day-group { padding: 15px; border-radius: 0; border-left: none; border-right: none; }
-
-          /* Your existing mobile text tweaks */
-          .tab { padding: 12px 2px; font-size: 0.85em; letter-spacing: -0.3px; }
-          .header h2 { font-size: 1.1em; }
-          #header-user-name { font-size: 0.75em; }
-          .hide-mobile { display: none; }
-          .btn-header-action { padding: 6px 8px; }
-      }
       .tab-content { display: none; margin-top: 25px; }
       .tab-content.active { display: block; }
 
@@ -115,6 +96,28 @@
       .profile-divider { border: 0; border-top: 1px solid #f0f0f0; margin: 30px 0; }
       .profile-section-title { margin-top: 0; color: #333; font-size: 1.1em; margin-bottom: 15px; display: flex; align-items: center; gap: 8px; }
 
+@media (max-width: 600px) {
+          /* Expand container to edges and remove body gaps */
+          body { padding: 0; }
+          .app-container { width: 100%; }
+
+          /* Make header and tabs flush with the screen corners */
+          .header { border-radius: 0; padding: 15px; }
+          .tabs { border-radius: 0; }
+
+          /* Reclaim space inside the cards and panels */
+          .shift-card { padding: 15px; border-radius: 0; border-right: none; border-left-width: 4px; }
+          .profile-panel { padding: 20px 15px; border-radius: 0; border-left: none; border-right: none; }
+          .day-group { padding: 15px; border-radius: 0; border-left: none; border-right: none; }
+
+          /* Your existing mobile text tweaks */
+          .tab { padding: 12px 2px; font-size: 0.85em; letter-spacing: -0.3px; }
+          .header h2 { font-size: 1.1em; }
+          #header-user-name { font-size: 0.75em; }
+          .hide-mobile { display: none; }
+          .btn-header-action { padding: 6px 8px; }
+      }
+
       #full-schedule-modal { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 10000; justify-content: center; align-items: flex-end; backdrop-filter: blur(3px); }
       .full-modal-content { background: #f4f6f8; width: 100%; max-width: 800px; height: 90vh; border-radius: 16px 16px 0 0; display: flex; flex-direction: column; overflow: hidden; animation: slideUpModal 0.3s cubic-bezier(0.175, 0.885, 0.32, 1); }
       .full-modal-header { background: white; padding: 15px 20px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #ddd; }
@@ -124,7 +127,7 @@
       .full-modal-body { padding: 20px; overflow-y: auto; flex: 1; }
       @keyframes slideUpModal { from { transform: translateY(100%); } to { transform: translateY(0); } }
 
-      #toast-container { position: fixed; bottom: 20px; right: 20px; z-index: 10002; display: flex; flex-direction: column; gap: 10px; pointer-events: none; }
+      #toast-container { position: fixed; bottom: 20px; right: 20px; z-index: 10010; display: flex; flex-direction: column; gap: 10px; pointer-events: none; }
       .toast { background: white; color: #333; padding: 15px 20px; border-radius: 8px; box-shadow: 0 4px 15px rgba(0,0,0,0.15); font-weight: 500; display: flex; align-items: center; gap: 12px; animation: slideIn 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards; border-left: 4px solid #5d7aa9; min-width: 250px; pointer-events: auto; }
       .toast.success { border-left-color: #28a745; }
       .toast.error { border-left-color: #dc3545; }
@@ -615,7 +618,7 @@
               <span>Admin</span>
           </button>
           <button id="btn-notif-bell" type="button" class="btn-header-action" onclick="openNotificationsModal()" title="Mis Notificaciones" style="position: relative; padding: 8px 11px;">
-              <span class="material-symbols-outlined" style="font-size: 1.2em; color: #2c5282;">notifications</span>
+              <span class="material-symbols-outlined" style="font-size: 1.2em; color: currentColor;">notifications</span>
               <span id="notif-unread-badge" style="display: none; position: absolute; top: -4px; right: -4px; background: #dc3545; color: white; font-size: 0.7em; font-weight: 800; min-width: 18px; height: 18px; border-radius: 999px; align-items: center; justify-content: center; padding: 0 4px; border: 2px solid white; box-shadow: 0 1px 3px rgba(0,0,0,0.2);">0</span>
           </button>
           <button class="btn-header-action" onclick="openFullSchedule()">
@@ -882,7 +885,7 @@
     <div class="modal-content" style="max-width: 360px; padding: 24px; border-radius: 16px; text-align: center;">
       <span class="close-modal" onclick="closePhotoPreviewModal()" style="font-size: 24px; background: rgba(0,0,0,0.05); border-radius: 50%; width: 34px; height: 34px; display: flex; align-items: center; justify-content: center;"><span class="material-symbols-outlined">close</span></span>
       <h4 id="photo-preview-title" style="margin: 0 0 15px 0; color: #2c5282; font-size: 1.15em; padding-right: 25px;">Compañero de Turno</h4>
-      <img id="photo-preview-img" src="" alt="Foto de perfil" style="width: 260px; height: 260px; border-radius: 50%; object-fit: cover; border: 4px solid #eef2f7; box-shadow: 0 6px 20px rgba(0,0,0,0.15); margin: 0 auto 15px auto; display: block;">
+      <img id="photo-preview-img" alt="Foto de perfil" style="width: 260px; height: 260px; border-radius: 50%; object-fit: cover; border: 4px solid #eef2f7; box-shadow: 0 6px 20px rgba(0,0,0,0.15); margin: 0 auto 15px auto; display: block;">
       <button type="button" onclick="closePhotoPreviewModal()" class="btn-primary" style="width: 100%; padding: 10px; border-radius: 8px; background-color: #5d7aa9;">Cerrar</button>
     </div>
   </div>
@@ -1000,7 +1003,7 @@
           <span>Mi Vista</span>
         </button>
         <button id="btn-admin-notif-bell" type="button" class="btn-header-action" onclick="openNotificationsModal()" title="Mis Notificaciones" style="position: relative; padding: 8px 11px;">
-          <span class="material-symbols-outlined" style="font-size: 1.2em; color: #2c5282;">notifications</span>
+          <span class="material-symbols-outlined" style="font-size: 1.2em; color: currentColor;">notifications</span>
           <span id="notif-unread-badge-admin" style="display: none; position: absolute; top: -4px; right: -4px; background: #dc3545; color: white; font-size: 0.7em; font-weight: 800; min-width: 18px; height: 18px; border-radius: 999px; align-items: center; justify-content: center; padding: 0 4px; border: 2px solid white; box-shadow: 0 1px 3px rgba(0,0,0,0.2);">0</span>
         </button>
         <button type="button" class="btn-header-action" onclick="openFullSchedule()" title="Abrir Programa General">
@@ -1859,7 +1862,7 @@
     <div class="modal-content" style="max-width: 360px; padding: 24px; border-radius: 16px; text-align: center;">
       <span class="close-modal" onclick="closeAdminPhotoPreviewModal()"><span class="material-symbols-outlined">close</span></span>
       <h4 id="admin-photo-preview-title" style="margin: 0 0 15px 0; color: #2c5282; font-size: 1.15em; padding-right: 25px;">Foto de Perfil</h4>
-      <img id="admin-photo-preview-img" src="" alt="Foto de perfil" style="width: 260px; height: 260px; border-radius: 50%; object-fit: cover; border: 4px solid #eef2f7; box-shadow: 0 6px 20px rgba(0,0,0,0.15); margin: 0 auto 15px auto; display: block;">
+      <img id="admin-photo-preview-img" alt="Foto de perfil" style="width: 260px; height: 260px; border-radius: 50%; object-fit: cover; border: 4px solid #eef2f7; box-shadow: 0 6px 20px rgba(0,0,0,0.15); margin: 0 auto 15px auto; display: block;">
       <button type="button" onclick="closeAdminPhotoPreviewModal()" class="btn-action btn-primary" style="width: 100%; padding: 10px;">Cerrar</button>
     </div>
   </div>
@@ -1917,7 +1920,7 @@
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-messaging-compat.js"></script>
 <script src="firebase-config.js"></script>
 <script>window.PPAM_UNIFIED_APP = true;</script>
-<script src="app.js?v=29"></script>
-<script src="app-admin.js?v=29"></script>
+<script src="app.js?v=30"></script>
+<script src="app-admin.js?v=30"></script>
 </body>
 </html>

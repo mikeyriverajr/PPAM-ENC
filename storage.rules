@@ -8,7 +8,9 @@ service firebase.storage {
     }
 
     function isDbAdmin() {
-      return isSignedIn() && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == 'admin';
+      return isSignedIn() &&
+        firestore.exists(/databases/(default)/documents/users/$(request.auth.uid)) &&
+        firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == 'admin';
     }
 
     function isEmailAdmin() {
@@ -16,7 +18,7 @@ service firebase.storage {
     }
 
     function isAdmin() {
-      return isDbAdmin() || isEmailAdmin();
+      return isEmailAdmin() || isDbAdmin();
     }
 
     match /{allPaths=**} {

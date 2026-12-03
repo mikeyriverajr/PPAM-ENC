@@ -132,12 +132,20 @@
   let activeTutorialIdx = 0;
   let activeStepIdx = 0;
   let manifestData = null;
+  let pendingSeekSec = null;
+  let pendingSeekHandler = null;
+  let isSharingTutorial = false;
+  let statusClearTimer = null;
 
   function getVideoEl() {
     return document.getElementById('tut-video-player');
   }
 
   function setStatusMessage(msg, type) {
+    if (statusClearTimer) {
+      clearTimeout(statusClearTimer);
+      statusClearTimer = null;
+    }
     const el = document.getElementById('tut-status-banner');
     if (!el) return;
     if (!msg) {
@@ -265,6 +273,14 @@
     }
   }
 
+  function clearPendingSeek(video) {
+    if (video && pendingSeekHandler) {
+      video.removeEventListener('loadedmetadata', pendingSeekHandler);
+    }
+    pendingSeekHandler = null;
+    pendingSeekSec = null;
+  }
+
   function selectTutorial(idx, autoPlay) {
     activeTutorialIdx = Math.max(0, Math.min(TUTORIALS.length - 1, idx));
     activeStepIdx = 0;
@@ -275,6 +291,7 @@
 
     const video = getVideoEl();
     if (video) {
+      clearPendingSeek(video);
       video.pause();
       video.poster = tut.posterUrl;
       video.src = tut.videoUrl;
@@ -315,8 +332,29 @@
     const video = getVideoEl();
     const timings = getStepTimings(tut);
     if (video && timings[targetIdx]) {
-      video.currentTime = timings[targetIdx].startSec + 0.02;
-      video.play().catch(() => {});
+      const targetSec = timings[targetIdx].startSec + 0.02;
+      clearPendingSeek(video);
+      if (video.readyState >= 1) {
+        video.currentTime = targetSec;
+        video.play().catch(() => {});
+      } else {
+        pendingSeekSec = targetSec;
+        pendingSeekHandler = () => {
+          const seekTo = pendingSeekSec;
+          clearPendingSeek(video);
+          if (seekTo !== null) {
+            try {
+              video.currentTime = seekTo;
+            } catch (e) {}
+            video.play().catch(() => {});
+          }
+        };
+        video.addEventListener('loadedmetadata', pendingSeekHandler, { once: true });
+        if (video.networkState === 0) {
+          video.load();
+        }
+        video.play().catch(() => {});
+      }
     }
     updateActiveStepUi();
     updatePlayButtonUi();
@@ -332,33 +370,7 @@
     goToStep((activeStepIdx + 1) % tut.steps.length);
   }
 
-  async function shareCurrentTutorial() {
-    const tut = TUTORIALS[activeTutorialIdx];
-    setStatusMessage('Preparando video para compartir...', 'info');
-    try {
-      if (navigator.share) {
-        const resp = await fetch(tut.videoUrl);
-        if (!resp.ok) throw new Error('No se pudo cargar el video.');
-        const blob = await resp.blob();
-        const file = new File([blob], tut.filename, { type: 'video/mp4' });
-        if (navigator.canShare && navigator.canShare({ files: [file] })) {
-          setStatusMessage('', '');
-          await navigator.share({
-            title: `Tutorial PPAM: ${tut.title}`,
-            text: `Video tutorial de PPAM Encarnación: ${tut.title}`,
-            files: [file],
-          });
-          return;
-        }
-      }
-    } catch (e) {
-      if (e && e.name === 'AbortError') {
-        setStatusMessage('', '');
-        return;
-      }
-    }
-
-    // Fallback: direct instant download
+  function triggerVideoDownload(tut) {
     const a = document.createElement('a');
     a.href = tut.videoUrl;
     a.download = tut.filename;
@@ -366,7 +378,68 @@
     a.click();
     document.body.removeChild(a);
     setStatusMessage('Video MP4 descargado. Podés adjuntarlo directamente en WhatsApp.', 'success');
-    setTimeout(() => setStatusMessage('', ''), 4000);
+    statusClearTimer = setTimeout(() => setStatusMessage('', ''), 4000);
+  }
+
+  async function shareCurrentTutorial() {
+    if (isSharingTutorial) return;
+    isSharingTutorial = true;
+    const tut = TUTORIALS[activeTutorialIdx];
+    try {
+      let supportsFileShare = false;
+      try {
+        if (typeof navigator.share === 'function' && typeof navigator.canShare === 'function') {
+          const probeFile = new File([], tut.filename, { type: 'video/mp4' });
+          supportsFileShare = navigator.canShare({ files: [probeFile] });
+        }
+      } catch (_) {
+        supportsFileShare = false;
+      }
+
+      if (supportsFileShare) {
+        setStatusMessage('Preparando video para compartir...', 'info');
+        let resp;
+        try {
+          resp = await fetch(tut.videoUrl);
+        } catch (netErr) {
+          setStatusMessage('No se pudo cargar el video. Verifica tu conexión e intenta de nuevo.', 'error');
+          statusClearTimer = setTimeout(() => setStatusMessage('', ''), 4500);
+          return;
+        }
+        if (!resp || !resp.ok) {
+          setStatusMessage('No se pudo cargar el video. Verifica tu conexión e intenta de nuevo.', 'error');
+          statusClearTimer = setTimeout(() => setStatusMessage('', ''), 4500);
+          return;
+        }
+        const blob = await resp.blob();
+        const file = new File([blob], tut.filename, { type: 'video/mp4' });
+        try {
+          setStatusMessage('', '');
+          await navigator.share({
+            title: `Tutorial PPAM: ${tut.title}`,
+            text: `Video tutorial de PPAM Encarnación: ${tut.title}`,
+            files: [file],
+          });
+          return;
+        } catch (shareErr) {
+          if (shareErr && shareErr.name === 'AbortError') {
+            setStatusMessage('', '');
+            return;
+          }
+          if (shareErr && (shareErr.name === 'NotAllowedError' || shareErr.name === 'NotSupportedError')) {
+            triggerVideoDownload(tut);
+            return;
+          }
+          setStatusMessage('No se pudo compartir el video. Intenta descargarlo directamente.', 'error');
+          statusClearTimer = setTimeout(() => setStatusMessage('', ''), 4500);
+          return;
+        }
+      }
+
+      triggerVideoDownload(tut);
+    } finally {
+      isSharingTutorial = false;
+    }
   }
 
   function bindVideoEvents() {
@@ -377,6 +450,7 @@
     video.addEventListener('pause', updatePlayButtonUi);
     video.addEventListener('ended', updatePlayButtonUi);
     video.addEventListener('timeupdate', () => {
+      if (pendingSeekSec !== null) return;
       const tut = TUTORIALS[activeTutorialIdx];
       const timings = getStepTimings(tut);
       const t = video.currentTime;

@@ -12,6 +12,96 @@ function formatSpanishDate(dateStr) {
     return `${parseInt(parts[2])} de ${months[parseInt(parts[1]) - 1]}`;
 }
 
+function escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function getAsuncionDateAndTime(now = new Date()) {
+    const dateFormatter = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Asuncion',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+    });
+    const timeFormatter = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'America/Asuncion',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23'
+    });
+    const dateStr = dateFormatter.format(now);
+    const timeParts = timeFormatter.format(now).split(':');
+    const hour = (parseInt(timeParts[0], 10) || 0) % 24;
+    const minute = parseInt(timeParts[1], 10) || 0;
+    return { dateStr, hour, minute };
+}
+
+function addDaysToDateStr(dateStr, deltaDays) {
+    const parts = String(dateStr || '').split('-').map(Number);
+    if (parts.length !== 3 || parts.some(n => isNaN(n))) return dateStr;
+    const utcMs = Date.UTC(parts[0], parts[1] - 1, parts[2] + (parseInt(deltaDays, 10) || 0));
+    const dt = new Date(utcMs);
+    const y = dt.getUTCFullYear();
+    const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(dt.getUTCDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+}
+
+async function isCallerAdmin(db, context) {
+    if (!context || !context.auth) return false;
+    const isMasterEmailAdmin = Boolean(
+        context.auth.token &&
+        context.auth.token.email &&
+        !context.auth.token.email.endsWith('@ppam.app')
+    );
+    if (isMasterEmailAdmin) return true;
+    const callerDoc = await db.collection('users').doc(context.auth.uid).get();
+    return callerDoc.exists && callerDoc.data().role === 'admin';
+}
+
+let cachedEmailTransporter = null;
+let cachedTransporterUser = null;
+let cachedTransporterPass = null;
+function getEmailTransporter() {
+    const gmailEmail = process.env.GMAIL_EMAIL;
+    const gmailPassword = process.env.GMAIL_PASSWORD;
+    if (!gmailEmail || !gmailPassword) return null;
+    if (cachedEmailTransporter && cachedTransporterUser === gmailEmail && cachedTransporterPass === gmailPassword) {
+        return cachedEmailTransporter;
+    }
+    cachedTransporterUser = gmailEmail;
+    cachedTransporterPass = gmailPassword;
+    cachedEmailTransporter = nodemailer.createTransport({
+        service: 'gmail',
+        pool: true,
+        maxConnections: 3,
+        maxMessages: 100,
+        auth: {
+            user: gmailEmail,
+            pass: gmailPassword
+        }
+    });
+    return cachedEmailTransporter;
+}
+
+function replaceTimePhraseSafely(sourceStr, replacementFn) {
+    if (!sourceStr || typeof sourceStr !== 'string') return sourceStr;
+    // Skip "de la mañana", "en la mañana", "por la mañana", "a la mañana", "esta mañana", "cada mañana" (morning, not tomorrow)
+    const timePhraseRegex = /(?:(?:de|en|por|a|esta|cada)\s+la\s+mañana\b|esta\s+mañana\b|cada\s+mañana\b)|\b(?:en\s+\d+\s+días\s*\(el\s*\{fecha\}\)|en\s+\d+\s+días\s*\(el\s*[^)]+\)|en\s+\d+\s+días|mañana|hoy)\b/gi;
+    return sourceStr.replace(timePhraseRegex, (match) => {
+        if (/^(?:(?:de|en|por|a|esta|cada)\s+la\s+mañana|(?:esta|cada)\s+mañana)$/i.test(match)) {
+            return match;
+        }
+        return replacementFn(match);
+    });
+}
+
 // Helper function to filter out "Disponible" and falsy IDs
 function getRealParticipantIds(participants) {
     if (!Array.isArray(participants)) return [];
@@ -250,8 +340,7 @@ function renderTemplate(templateStr, vars = {}, options = {}) {
 
     let sourceStr = templateStr;
     if (options.adaptManana && options.daysBefore !== undefined && parseInt(options.daysBefore, 10) !== 1) {
-        const timePhraseRegex = /(?:en\s+\d+\s+días\s*\(el\s*\{fecha\}\)|en\s+\d+\s+días\s*\(el\s*[^)]+\)|en\s+\d+\s+días|mañana|hoy)/i;
-        sourceStr = sourceStr.replace(timePhraseRegex, match => {
+        sourceStr = replaceTimePhraseSafely(sourceStr, (match) => {
             const isCap = match[0] === match[0].toUpperCase() && match[0] !== match[0].toLowerCase();
             if (!isCap) return cuandoVal;
             return cuandoVal.charAt(0).toUpperCase() + cuandoVal.slice(1);
@@ -445,20 +534,14 @@ exports.notifyShiftChanges = functions.firestore
 
 async function sendEmailNotification(email, title, body) {
     const gmailEmail = process.env.GMAIL_EMAIL;
-    const gmailPassword = process.env.GMAIL_PASSWORD;
+    const transporter = getEmailTransporter();
 
-    if (!gmailEmail || !gmailPassword) {
+    if (!transporter || !gmailEmail) {
         console.log("[CEREBRO] ⚠️ Credenciales de Gmail no configuradas en variables de entorno. Omitiendo email.");
         return;
     }
 
-    const transporter = nodemailer.createTransport({
-        service: 'gmail',
-        auth: {
-            user: gmailEmail,
-            pass: gmailPassword
-        }
-    });
+    const safeBodyHtml = escapeHtml(body).replace(/\r?\n/g, '<br>');
 
     const mailOptions = {
         from: `"PPAM Encarnación" <${gmailEmail}>`,
@@ -467,7 +550,7 @@ async function sendEmailNotification(email, title, body) {
         html: `
             <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #eee; border-radius: 10px;">
                 <h2 style="color: #5d7aa9; border-bottom: 2px solid #eee; padding-bottom: 10px;">PPAM Encarnación</h2>
-                <p style="font-size: 16px; color: #333; line-height: 1.5;">${body}</p>
+                <p style="font-size: 16px; color: #333; line-height: 1.5;">${safeBodyHtml}</p>
                 <br>
                 <div style="text-align: center; margin-top: 20px;">
                     <a href="https://ppam-enc.org/" style="background-color: #5d7aa9; color: white; padding: 12px 25px; text-decoration: none; border-radius: 5px; font-weight: bold; display: inline-block;">Ir a la Aplicación</a>
@@ -542,9 +625,7 @@ exports.notifySchedulePublished = functions.https.onCall(async (data, context) =
         throw new functions.https.HttpsError('unauthenticated', 'Debe iniciar sesión.');
     }
     const db = admin.firestore();
-    const callerDoc = await db.collection('users').doc(context.auth.uid).get();
-    const isMasterEmailAdmin = context.auth.token && context.auth.token.email && !context.auth.token.email.endsWith('@ppam.app');
-    if ((!callerDoc.exists || callerDoc.data().role !== 'admin') && !isMasterEmailAdmin) {
+    if (!(await isCallerAdmin(db, context))) {
         throw new functions.https.HttpsError('permission-denied', 'Solo administradores pueden enviar avisos de publicación.');
     }
 
@@ -586,9 +667,7 @@ exports.sendCustomNotification = functions.https.onCall(async (data, context) =>
         throw new functions.https.HttpsError('unauthenticated', 'Debe iniciar sesión.');
     }
     const db = admin.firestore();
-    const callerDoc = await db.collection('users').doc(context.auth.uid).get();
-    const isMasterEmailAdmin = context.auth.token && context.auth.token.email && !context.auth.token.email.endsWith('@ppam.app');
-    if ((!callerDoc.exists || callerDoc.data().role !== 'admin') && !isMasterEmailAdmin) {
+    if (!(await isCallerAdmin(db, context))) {
         throw new functions.https.HttpsError('permission-denied', 'Solo administradores pueden enviar notificaciones personalizadas.');
     }
 
@@ -605,11 +684,31 @@ exports.sendCustomNotification = functions.https.onCall(async (data, context) =>
         type: 'admin_broadcast',
         channels: channels,
         skipInApp: Boolean(data.inAppCreatedByClient),
-        forceEmailIfPresent: Boolean(channels.email)
+        forceEmailIfPresent: data.respectEmailOptOut ? false : Boolean(channels.email)
     });
 
     return { success: true, notified: recipientIds.length };
 });
+
+async function commitUpdatesInChunks(db, docs, payload) {
+    if (!docs || docs.length === 0) return;
+    const chunks = [];
+    let batch = db.batch();
+    let count = 0;
+    docs.forEach(doc => {
+        batch.update(doc.ref, payload);
+        count++;
+        if (count >= 450) {
+            chunks.push(batch.commit());
+            batch = db.batch();
+            count = 0;
+        }
+    });
+    if (count > 0) {
+        chunks.push(batch.commit());
+    }
+    await Promise.all(chunks);
+}
 
 exports.updateShiftLocations = functions.firestore
     .document('locations/{locationId}')
@@ -625,35 +724,32 @@ exports.updateShiftLocations = functions.firestore
         console.log(`[CEREBRO] Ubicación ${context.params.locationId} cambió de nombre: ${beforeData.name} -> ${afterData.name}`);
 
         const db = admin.firestore();
+        const { dateStr: todayStr } = getAsuncionDateAndTime();
 
-        // Get today's date in YYYY-MM-DD
-        const today = new Date();
-        const y = today.getFullYear();
-        const m = String(today.getMonth() + 1).padStart(2, '0');
-        const d = String(today.getDate()).padStart(2, '0');
-        const todayStr = `${y}-${m}-${d}`;
+        // Find all future shifts and pending drafts that belong to this location
+        const [shiftsSnap, draftsSnap] = await Promise.all([
+            db.collection('shifts')
+                .where('locationId', '==', context.params.locationId)
+                .where('date', '>=', todayStr)
+                .get(),
+            db.collection('draft_shifts')
+                .where('locationId', '==', context.params.locationId)
+                .get()
+        ]);
 
-        // Find all future shifts that belong to this location
-        const shiftsRef = db.collection('shifts');
-        const snapshot = await shiftsRef
-            .where('locationId', '==', context.params.locationId)
-            .where('date', '>=', todayStr)
-            .get();
-
-        if (snapshot.empty) {
-            console.log(`[CEREBRO] No se encontraron turnos futuros para actualizar.`);
+        if (shiftsSnap.empty && draftsSnap.empty) {
+            console.log(`[CEREBRO] No se encontraron turnos futuros ni borradores para actualizar.`);
             return null;
         }
 
-        console.log(`[CEREBRO] Actualizando ${snapshot.size} turnos con el nuevo nombre.`);
+        console.log(`[CEREBRO] Actualizando ${shiftsSnap.size} turnos futuros y ${draftsSnap.size} borradores con el nuevo nombre.`);
 
-        const batch = db.batch();
-        snapshot.forEach(doc => {
-            batch.update(doc.ref, { location: afterData.name });
-        });
+        await Promise.all([
+            commitUpdatesInChunks(db, shiftsSnap.docs, { location: afterData.name }),
+            commitUpdatesInChunks(db, draftsSnap.docs, { location: afterData.name })
+        ]);
 
-        await batch.commit();
-        console.log(`[CEREBRO] ✅ Nombres de ubicación actualizados en todos los turnos futuros.`);
+        console.log(`[CEREBRO] ✅ Nombres de ubicación actualizados en todos los turnos futuros y borradores.`);
         return null;
     });
 
@@ -664,14 +760,7 @@ exports.sendDailyReminders = onSchedule({
 }, async (event) => {
     const db = admin.firestore();
     const now = new Date();
-
-    // Check current hour in America/Asuncion
-    const hourFormatter = new Intl.DateTimeFormat('en-GB', {
-        timeZone: 'America/Asuncion',
-        hour: '2-digit',
-        hour12: false
-    });
-    const currentAsuncionHour = parseInt(hourFormatter.format(now), 10);
+    const { dateStr: todayStr, hour: currentAsuncionHour } = getAsuncionDateAndTime(now);
 
     const scenarios = await getNotificationScenarios();
     const dailyScen = scenarios.daily_reminder;
@@ -686,16 +775,7 @@ exports.sendDailyReminders = onSchedule({
     }
 
     // 1. Calculate Target Shift Date in Asuncion Timezone (today + daysBefore)
-    const formatter = new Intl.DateTimeFormat('en-CA', {
-        timeZone: 'America/Asuncion',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit'
-    });
-
-    const targetDate = new Date(now.getTime());
-    targetDate.setDate(targetDate.getDate() + daysBefore);
-    const targetDateStr = formatter.format(targetDate);
+    const targetDateStr = addDaysToDateStr(todayStr, daysBefore);
 
     console.log(`[CEREBRO] Ejecutando recordatorios para el día: ${targetDateStr} (Días antes: ${daysBefore}, Hora configurada: ${configuredHour}:00)`);
 
@@ -712,24 +792,30 @@ exports.sendDailyReminders = onSchedule({
 
     const emailPromises = [];
     const pushPromises = [];
+    const shiftMarkPromises = [];
     const allowInApp = !dailyScen.channels || dailyScen.channels.inApp !== false;
     const allowPush = !dailyScen.channels || dailyScen.channels.push !== false;
     const allowEmail = !dailyScen.channels || dailyScen.channels.email !== false;
 
-    // Configure Email Transporter
+    // Configure shared pooled Email Transporter
     const gmailEmail = process.env.GMAIL_EMAIL;
-    const gmailPassword = process.env.GMAIL_PASSWORD;
-    let transporter = null;
-    if (allowEmail && gmailEmail && gmailPassword) {
-        transporter = nodemailer.createTransport({
-            service: 'gmail',
-            auth: {
-                user: gmailEmail,
-                pass: gmailPassword
-            }
-        });
-    } else if (allowEmail) {
+    const transporter = allowEmail ? getEmailTransporter() : null;
+    if (allowEmail && !transporter) {
         console.log("[CEREBRO] ⚠️ Credenciales de Gmail no configuradas en variables de entorno. Omitiendo recordatorios por email.");
+    }
+
+    // Batch-fetch all unique publishers across all shifts
+    const allUids = new Set();
+    snapshot.docs.forEach(doc => {
+        getRealParticipantIds(doc.data().participants).forEach(uid => allUids.add(uid));
+    });
+    const publisherMap = {};
+    if (allUids.size > 0) {
+        const pubRefs = Array.from(allUids).map(uid => db.collection('publishers').doc(uid));
+        const pubDocs = await db.getAll(...pubRefs);
+        pubDocs.forEach(d => {
+            if (d.exists) publisherMap[d.id] = d.data();
+        });
     }
 
     const formattedTargetDate = formatSpanishDate(targetDateStr);
@@ -737,14 +823,30 @@ exports.sendDailyReminders = onSchedule({
     const renderOpts = { adaptManana: true, daysBefore };
 
     for (const doc of snapshot.docs) {
-        const shiftData = doc.data();
+        const shiftData = doc.data() || {};
         const participants = getRealParticipantIds(shiftData.participants);
+        const sentMap = (shiftData.dailyRemindersSent && typeof shiftData.dailyRemindersSent === 'object')
+            ? shiftData.dailyRemindersSent
+            : {};
+        const newlySentUpdate = {};
 
         for (const uid of participants) {
-            const userDoc = await db.collection('publishers').doc(uid).get();
-            if (!userDoc.exists) continue;
+            const userData = publisherMap[uid];
+            if (!userData) continue;
 
-            const userData = userDoc.data();
+            const sentKey = `${uid}_${daysBefore}d`;
+            const dedupeKey = `daily_reminder_${doc.id}_${uid}_${daysBefore}d`;
+            if (sentMap[sentKey]) {
+                continue;
+            }
+            if (allowInApp) {
+                const existingNotifSnap = await db.collection('notifications').doc(dedupeKey).get();
+                if (existingNotifSnap.exists) {
+                    newlySentUpdate[`dailyRemindersSent.${sentKey}`] = true;
+                    continue;
+                }
+            }
+
             const locationName = shiftData.location || 'Local';
             const timeSlot = shiftData.time || '--:-- a --:--';
 
@@ -765,7 +867,7 @@ exports.sendDailyReminders = onSchedule({
                     createInAppNotification(uid, title, body, {
                         type: 'daily_reminder',
                         shiftId: doc.id,
-                        dedupeKey: `daily_reminder_${doc.id}_${uid}_${daysBefore}d`
+                        dedupeKey
                     })
                 );
             }
@@ -781,15 +883,22 @@ exports.sendDailyReminders = onSchedule({
                     ? `Hoy (${formattedTargetDate})`
                     : (daysBefore === 1 ? `Mañana (${formattedTargetDate})` : `${formattedTargetDate} (en ${daysBefore} días)`);
 
+                const safeTitle = escapeHtml(title);
+                const safeFirstName = escapeHtml(userData.firstName || 'hermano(a)');
+                const safeBody = escapeHtml(body).replace(/\r?\n/g, '<br>');
+                const safeLocation = escapeHtml(locationName);
+                const safeTimeSlot = escapeHtml(timeSlot);
+                const safeDateTableLabel = escapeHtml(dateTableLabel);
+
                 const emailHtml = `
                 <div style="font-family: Arial, sans-serif; padding: 20px; background-color: #f4f4f4; border-radius: 5px;">
-                  <h2 style="color: #333;">${title}</h2>
-                  <p>Hola <strong>${userData.firstName}</strong>,</p>
-                  <p>${body}</p>
+                  <h2 style="color: #333;">${safeTitle}</h2>
+                  <p>Hola <strong>${safeFirstName}</strong>,</p>
+                  <p>${safeBody}</p>
                   <table style="width: 100%; max-width: 400px; margin-top: 20px; border-collapse: collapse; background-color: #fff; box-shadow: 0 0 10px rgba(0,0,0,0.1);">
-                    <tr><td style="padding: 10px; border-bottom: 1px solid #ddd;"><strong>Ubicación:</strong></td><td style="padding: 10px; border-bottom: 1px solid #ddd;">${locationName}</td></tr>
-                    <tr><td style="padding: 10px; border-bottom: 1px solid #ddd;"><strong>Horario:</strong></td><td style="padding: 10px; border-bottom: 1px solid #ddd;">${timeSlot}</td></tr>
-                    <tr><td style="padding: 10px;"><strong>Fecha:</strong></td><td style="padding: 10px;">${dateTableLabel}</td></tr>
+                    <tr><td style="padding: 10px; border-bottom: 1px solid #ddd;"><strong>Ubicación:</strong></td><td style="padding: 10px; border-bottom: 1px solid #ddd;">${safeLocation}</td></tr>
+                    <tr><td style="padding: 10px; border-bottom: 1px solid #ddd;"><strong>Horario:</strong></td><td style="padding: 10px; border-bottom: 1px solid #ddd;">${safeTimeSlot}</td></tr>
+                    <tr><td style="padding: 10px;"><strong>Fecha:</strong></td><td style="padding: 10px;">${safeDateTableLabel}</td></tr>
                   </table>
                   <p style="margin-top: 20px;">
                     <a href="https://ppam-enc.org/" style="background-color: #5d7aa9; color: white; padding: 10px 20px; text-decoration: none; border-radius: 5px; display: inline-block;">Abrir Aplicación</a>
@@ -810,10 +919,20 @@ exports.sendDailyReminders = onSchedule({
                     })
                 );
             }
+
+            newlySentUpdate[`dailyRemindersSent.${sentKey}`] = true;
+        }
+
+        if (Object.keys(newlySentUpdate).length > 0) {
+            shiftMarkPromises.push(
+                doc.ref.update(newlySentUpdate).catch(err => {
+                    console.error(`[CEREBRO] ⚠️ No se pudo marcar dailyRemindersSent en turno ${doc.id}:`, err);
+                })
+            );
         }
     }
 
-    await Promise.all([...pushPromises, ...emailPromises]);
+    await Promise.all([...pushPromises, ...emailPromises, ...shiftMarkPromises]);
     console.log(`[CEREBRO] ✅ Recordatorios procesados. Tareas Push/InApp: ${pushPromises.length}, Emails: ${emailPromises.length}`);
     return null;
 });
@@ -861,40 +980,24 @@ exports.sendPostShiftReportReminders = onSchedule({
     const configuredHour = typeof repScen.sendHour === 'number' ? repScen.sendHour : 9;
 
     const now = new Date();
+    const { dateStr: todayStr, hour: currentHour, minute: currentMinute } = getAsuncionDateAndTime(now);
+    const nowMinutes = currentHour * 60 + currentMinute;
+    const yesterdayStr = addDaysToDateStr(todayStr, -1);
 
-    // Get current date (YYYY-MM-DD) and time (HH:MM) in America/Asuncion
-    const dateFormatter = new Intl.DateTimeFormat('en-CA', {
-        timeZone: 'America/Asuncion',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit'
-    });
-    const timeFormatter = new Intl.DateTimeFormat('en-GB', {
-        timeZone: 'America/Asuncion',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false
-    });
-
-    const todayStr = dateFormatter.format(now);
-    const timeParts = timeFormatter.format(now).split(':');
-    const currentHour = parseInt(timeParts[0], 10) || 0;
-    const nowMinutes = currentHour * 60 + (parseInt(timeParts[1], 10) || 0);
-
+    let snapshot;
     let targetShiftDateStr = todayStr;
     if (timingMode === 'next_days') {
         if (currentHour < configuredHour) {
             return null;
         }
-        const targetShiftDate = new Date(now.getTime());
-        targetShiftDate.setDate(targetShiftDate.getDate() - daysAfter);
-        targetShiftDateStr = dateFormatter.format(targetShiftDate);
+        targetShiftDateStr = addDaysToDateStr(todayStr, -daysAfter);
         console.log(`[CEREBRO] Verificando informes pendientes post-turno (Modo: ${daysAfter}d después a las ${configuredHour}:00) para turnos del ${targetShiftDateStr}`);
+        snapshot = await db.collection('shifts').where('date', '==', targetShiftDateStr).get();
     } else {
-        console.log(`[CEREBRO] Verificando informes pendientes post-turno para hoy ${todayStr} (Minuto actual: ${nowMinutes}, Espera requerida: ${requiredDelayMinutes}m)`);
+        console.log(`[CEREBRO] Verificando informes pendientes post-turno para hoy ${todayStr} y ayer ${yesterdayStr} (Minuto actual: ${nowMinutes}, Espera requerida: ${requiredDelayMinutes}m)`);
+        snapshot = await db.collection('shifts').where('date', 'in', [todayStr, yesterdayStr]).get();
     }
 
-    const snapshot = await db.collection('shifts').where('date', '==', targetShiftDateStr).get();
     if (snapshot.empty) {
         return null;
     }
@@ -911,8 +1014,9 @@ exports.sendPostShiftReportReminders = onSchedule({
             const endMinutes = parseShiftEndMinutes(shiftData.time);
             if (endMinutes === null) continue;
 
-            // Check if at least requiredDelayMinutes (default 30) have elapsed since the shift ended
-            const minutesSinceEnd = nowMinutes - endMinutes;
+            // If shift was yesterday and ended near midnight, add 1440 to nowMinutes
+            const effectiveNowMinutes = shiftData.date === yesterdayStr ? (nowMinutes + 1440) : nowMinutes;
+            const minutesSinceEnd = effectiveNowMinutes - endMinutes;
             if (minutesSinceEnd < requiredDelayMinutes) continue;
         }
 
@@ -938,6 +1042,7 @@ exports.sendPostShiftReportReminders = onSchedule({
         if (pendingUids.length > 0) {
             const locationName = shiftData.location || 'tu ubicación';
             const timeSlot = shiftData.time || '';
+            const shiftDateStr = shiftData.date || targetShiftDateStr;
 
             console.log(`[CEREBRO] Enviando recordatorio de informe post-turno (${shiftId}) a: ${pendingUids.join(', ')}`);
             for (const uid of pendingUids) {
@@ -949,7 +1054,7 @@ exports.sendPostShiftReportReminders = onSchedule({
                     templateVars: {
                         ubicacion: locationName,
                         horario: timeSlot,
-                        fecha: formatSpanishDate(targetShiftDateStr)
+                        fecha: formatSpanishDate(shiftDateStr)
                     }
                 }));
             }
@@ -973,12 +1078,8 @@ exports.deleteUserAccount = functions.https.onCall(async (data, context) => {
         throw new functions.https.HttpsError('unauthenticated', 'The function must be called while authenticated.');
     }
 
-    // We must verify the caller is an admin.
     const db = admin.firestore();
-    const callerRef = db.collection('users').doc(context.auth.uid);
-    const callerDoc = await callerRef.get();
-
-    if (!callerDoc.exists || callerDoc.data().role !== 'admin') {
+    if (!(await isCallerAdmin(db, context))) {
          throw new functions.https.HttpsError('permission-denied', 'Only administrators can delete user accounts.');
     }
 
@@ -1013,10 +1114,7 @@ exports.resetUserPassword = functions.https.onCall(async (data, context) => {
     }
 
     const db = admin.firestore();
-    const callerRef = db.collection('users').doc(context.auth.uid);
-    const callerDoc = await callerRef.get();
-
-    if (!callerDoc.exists || callerDoc.data().role !== 'admin') {
+    if (!(await isCallerAdmin(db, context))) {
          throw new functions.https.HttpsError('permission-denied', 'Only administrators can reset passwords.');
     }
 

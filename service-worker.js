@@ -8,14 +8,17 @@ const messaging = firebase.messaging();
 // ==========================================
 // PWA CACHING LOGIC
 // ==========================================
-const CACHE_NAME = 'ppam-schedule-v29';
+const CACHE_NAME = 'ppam-schedule-v30';
 const ASSETS = [
   './',
   './legacy.html',
   './style.css',
   './app-legacy.js',
   './icon.png',
-  './manifest-legacy.json',
+  './icon-512.png',
+  './firebase-config.js',
+  './empezar.html',
+  './tutorials.js',
   './index.html',
   './admin.html',
   './app.js',
@@ -43,18 +46,20 @@ self.addEventListener('activate', (e) => {
           }
         })
       );
-    })
+    }).then(() => self.clients.claim())
   );
-  self.clients.claim(); // Take control of all clients immediately
 });
 
 // Fetch: Network First for HTML/JS/CSS so new deploys show immediately, Cache First for static media
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
+  if (e.request.headers.has('range')) return;
 
   const url = new URL(e.request.url);
   const isSameOrigin = url.origin === self.location.origin;
-  const isCodeAsset = isSameOrigin && /\.(html|js|css)$/i.test(url.pathname);
+  if (!isSameOrigin) return;
+
+  const isCodeAsset = /\.(html|js|css)$/i.test(url.pathname);
 
   if (e.request.mode === 'navigate' || isCodeAsset) {
     e.respondWith(
@@ -66,14 +71,22 @@ self.addEventListener('fetch', (e) => {
           }
           return networkResponse;
         })
-        .catch(() => caches.match(e.request))
+        .catch(() =>
+          caches.match(e.request, { ignoreSearch: true }).then((cachedResponse) => {
+            if (cachedResponse) return cachedResponse;
+            if (e.request.mode === 'navigate') {
+              return caches.match('./index.html');
+            }
+            return new Response('', { status: 503, statusText: 'Offline' });
+          })
+        )
     );
     return;
   }
 
   // Images, icons, and other static assets: Cache first, then Network
   e.respondWith(
-    caches.match(e.request).then((cachedResponse) => {
+    caches.match(e.request, { ignoreSearch: true }).then((cachedResponse) => {
       if (cachedResponse) {
         return cachedResponse;
       }

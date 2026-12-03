@@ -276,6 +276,265 @@ const DEFAULT_NOTIFICATION_SCENARIOS = {
     }
 };
 
+const WELCOME_APP_URL = 'https://ppam-enc.org/';
+const WELCOME_TUTORIALS_URL = 'https://ppam-enc.org/empezar.html';
+const WELCOME_LOGO_URL = 'https://ppam-enc.org/icon.png';
+
+const DEFAULT_WELCOME_EMAIL = {
+    enabled: true,
+    subject: '¡Bienvenido(a) a PPAM Encarnación! 🌟 Tus datos de acceso',
+    bodyHtml: [
+        '<p>¡Hola <strong>{nombre}</strong>!</p>',
+        '<p>¡Te damos una cálida bienvenida al <strong>Programa de Predicación Pública en Áreas Metropolitanas (PPAM) de Encarnación</strong>! Nos alegra muchísimo contar con tu participación en este privilegio de servicio.</p>',
+        '<p>Ya hemos creado tu cuenta en la aplicación de turnos. Aquí tienes tus datos para ingresar:</p>',
+        '<ul>',
+        '<li><strong>Aplicación:</strong> {app_url}</li>',
+        '<li><strong>Usuario:</strong> {usuario}</li>',
+        '<li><strong>Contraseña temporal:</strong> {contrasena}</li>',
+        '</ul>',
+        '<p><strong style="color: #5d7aa9;">Primeros pasos recomendados:</strong></p>',
+        '<ol>',
+        '<li>Ingresa a la aplicación con tu usuario y contraseña.</li>',
+        '<li>Ve a la pestaña <strong>«Mi Horario»</strong> y marca los días, horarios y puntos donde tienes disponibilidad.</li>',
+        '<li>En la pestaña <strong>«Perfil»</strong>, puedes subir tu foto, cambiar tu contraseña si lo deseas y activar las notificaciones para recibir recordatorios de tus turnos.</li>',
+        '<li>Si tienes dudas, preparamos videos cortos paso a paso aquí: {tutoriales_url}</li>',
+        '</ol>',
+        '<p>Si necesitas ayuda con tu cuenta o tus horarios, no dudes en escribirnos.</p>',
+        '<p>¡Que Jehová bendiga tu servicio!<br><strong>Equipo de Coordinación — PPAM Encarnación</strong></p>'
+    ].join('')
+};
+
+function plainTextToWelcomeHtml(plainBody) {
+    if (!plainBody || typeof plainBody !== 'string') return '';
+    return plainBody
+        .split(/\r?\n\r?\n+/)
+        .map(para => `<p>${escapeHtml(para).replace(/\r?\n/g, '<br>')}</p>`)
+        .join('');
+}
+
+async function getWelcomeEmailConfig(db) {
+    const fallback = {
+        enabled: DEFAULT_WELCOME_EMAIL.enabled,
+        subject: DEFAULT_WELCOME_EMAIL.subject,
+        bodyHtml: DEFAULT_WELCOME_EMAIL.bodyHtml
+    };
+    try {
+        const snap = await db.collection('settings').doc('welcome_email').get();
+        if (!snap.exists) return fallback;
+        const data = snap.data() || {};
+        const subject = (typeof data.subject === 'string' && data.subject.trim())
+            ? data.subject.trim()
+            : fallback.subject;
+        let bodyHtml = fallback.bodyHtml;
+        if (typeof data.bodyHtml === 'string' && data.bodyHtml.trim()) {
+            bodyHtml = data.bodyHtml;
+        } else if (typeof data.body === 'string' && data.body.trim()) {
+            bodyHtml = plainTextToWelcomeHtml(data.body);
+        }
+        return {
+            enabled: typeof data.enabled === 'boolean' ? data.enabled : fallback.enabled,
+            subject,
+            bodyHtml
+        };
+    } catch (err) {
+        console.warn('[CEREBRO] Usando plantilla de bienvenida por defecto:', err.message);
+        return fallback;
+    }
+}
+
+function getWelcomeTemplateVars(vars = {}) {
+    const firstName = (vars.firstName || vars.nombre || '').toString().trim() || 'hermano(a)';
+    const lastName = (vars.lastName || vars.apellido || '').toString().trim();
+    const fullName = `${firstName} ${lastName}`.trim() || firstName;
+    const username = (vars.username || vars.usuario || '').toString().trim() || '(pendiente de asignar)';
+    const password = (vars.password || vars.contrasena || '').toString().trim() || '(pendiente de asignar)';
+    return {
+        nombre: firstName,
+        apellido: lastName,
+        nombre_completo: fullName,
+        usuario: username,
+        contrasena: password,
+        app_url: WELCOME_APP_URL,
+        tutoriales_url: WELCOME_TUTORIALS_URL
+    };
+}
+
+function renderWelcomePlainTemplate(templateStr, vars = {}) {
+    if (!templateStr || typeof templateStr !== 'string') return '';
+    const v = getWelcomeTemplateVars(vars);
+    return templateStr
+        .replace(/\{nombre_completo\}/gi, v.nombre_completo)
+        .replace(/\{nombre\}/gi, v.nombre)
+        .replace(/\{apellido\}/gi, v.apellido)
+        .replace(/\{usuario\}/gi, v.usuario)
+        .replace(/\{contrasena\}/gi, v.contrasena)
+        .replace(/\{app_url\}/gi, v.app_url)
+        .replace(/\{tutoriales_url\}/gi, v.tutoriales_url);
+}
+
+const WELCOME_ALLOWED_TAGS = new Set([
+    'p', 'br', 'strong', 'b', 'em', 'i', 'u', 's',
+    'span', 'a', 'ul', 'ol', 'li', 'h1', 'h2', 'h3',
+    'div', 'blockquote', 'hr'
+]);
+
+const WELCOME_ALLOWED_STYLE_PROPS = new Set([
+    'color', 'background-color', 'font-size', 'font-weight',
+    'font-style', 'text-decoration', 'text-align'
+]);
+
+function filterWelcomeStyleDeclarations(styleRaw) {
+    if (!styleRaw || typeof styleRaw !== 'string') return [];
+    const safeDecls = [];
+    styleRaw.split(';').forEach(part => {
+        const colonIdx = part.indexOf(':');
+        if (colonIdx <= 0) return;
+        const prop = part.slice(0, colonIdx).trim().toLowerCase();
+        const val = part.slice(colonIdx + 1).trim();
+        if (!WELCOME_ALLOWED_STYLE_PROPS.has(prop) || !val) return;
+        if (/(?:url\s*\(|expression\s*\(|javascript:|vbscript:|data:|[<>])/i.test(val)) return;
+        safeDecls.push(`${prop}: ${val}`);
+    });
+    return safeDecls;
+}
+
+function sanitizeAndInlineWelcomeHtml(rawHtml) {
+    if (!rawHtml || typeof rawHtml !== 'string') return '';
+    let cleaned = rawHtml
+        .replace(/<(script|style|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+        .replace(/<(script|style|iframe|object|embed)\b[^>]*\/?>/gi, '');
+
+    return cleaned.replace(/<\/?([a-zA-Z0-9]+)(\s[^>]*)?\/?>/g, (fullMatch, rawTag, rawAttrs = '') => {
+        const tag = rawTag.toLowerCase();
+        if (!WELCOME_ALLOWED_TAGS.has(tag)) return '';
+        const isClosing = fullMatch.startsWith('</');
+        if (isClosing) return `</${tag}>`;
+        if (tag === 'br' || tag === 'hr') return `<${tag}>`;
+
+        const styles = [];
+        if (tag === 'p') styles.push('margin: 0 0 12px 0');
+        else if (tag === 'ul' || tag === 'ol') styles.push('padding-left: 22px', 'margin: 0 0 12px 0');
+        else if (tag === 'li') styles.push('margin-bottom: 5px');
+        else if (tag === 'a') styles.push('color: #5d7aa9', 'font-weight: 600', 'text-decoration: underline');
+
+        const classMatch = rawAttrs.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+        const classVal = classMatch ? (classMatch[1] || classMatch[2] || classMatch[3] || '') : '';
+        classVal.split(/\s+/).forEach(cls => {
+            if (cls === 'ql-size-small') styles.push('font-size: 13px');
+            else if (cls === 'ql-size-large') styles.push('font-size: 20px');
+            else if (cls === 'ql-size-huge') styles.push('font-size: 26px');
+            else if (cls === 'ql-align-center') styles.push('text-align: center');
+            else if (cls === 'ql-align-right') styles.push('text-align: right');
+            else if (cls === 'ql-align-justify') styles.push('text-align: justify');
+        });
+
+        const styleMatch = rawAttrs.match(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+        if (styleMatch) {
+            const existingStyle = styleMatch[1] || styleMatch[2] || '';
+            styles.push(...filterWelcomeStyleDeclarations(existingStyle));
+        }
+
+        let extraAttrs = '';
+        if (tag === 'a') {
+            const hrefMatch = rawAttrs.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+            const rawHref = hrefMatch ? (hrefMatch[1] || hrefMatch[2] || hrefMatch[3] || '').trim() : '';
+            const isSafeHref = /^(?:https?:\/\/|mailto:)/i.test(rawHref) ||
+                /^\{(?:app_url|tutoriales_url)\}$/i.test(rawHref);
+            const safeHref = isSafeHref ? escapeHtml(rawHref) : WELCOME_APP_URL;
+            extraAttrs += ` href="${safeHref}" target="_blank" rel="noopener noreferrer"`;
+        }
+
+        const styleAttr = styles.length > 0 ? ` style="${escapeHtml(styles.join('; '))}"` : '';
+        return `<${tag}${extraAttrs}${styleAttr}>`;
+    });
+}
+
+function renderWelcomeHtmlBody(rawBodyHtml, vars = {}) {
+    const v = getWelcomeTemplateVars(vars);
+    let html = sanitizeAndInlineWelcomeHtml(rawBodyHtml);
+
+    // 1. Replace URL placeholders inside href="..." attributes without double-wrapping <a>
+    html = html.replace(/href="([^"]*)"/gi, (m, hrefVal) => {
+        const updated = hrefVal
+            .replace(/\{app_url\}/gi, v.app_url)
+            .replace(/\{tutoriales_url\}/gi, v.tutoriales_url);
+        return `href="${updated}"`;
+    });
+
+    // 2. Replace remaining bare URL placeholders with clickable links
+    const appLink = `<a href="${v.app_url}" target="_blank" rel="noopener noreferrer" style="color: #5d7aa9; font-weight: 600; text-decoration: underline;">${v.app_url}</a>`;
+    const tutLink = `<a href="${v.tutoriales_url}" target="_blank" rel="noopener noreferrer" style="color: #5d7aa9; font-weight: 600; text-decoration: underline;">${v.tutoriales_url}</a>`;
+
+    html = html
+        .replace(/\{app_url\}/gi, appLink)
+        .replace(/\{tutoriales_url\}/gi, tutLink)
+        .replace(/\{nombre_completo\}/gi, escapeHtml(v.nombre_completo))
+        .replace(/\{nombre\}/gi, escapeHtml(v.nombre))
+        .replace(/\{apellido\}/gi, escapeHtml(v.apellido))
+        .replace(/\{usuario\}/gi, escapeHtml(v.usuario))
+        .replace(/\{contrasena\}/gi, escapeHtml(v.contrasena));
+
+    return html;
+}
+
+function decodeBasicHtmlEntities(str) {
+    return String(str || '')
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/&amp;/gi, '&')
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;/gi, "'");
+}
+
+function htmlToPlainText(html) {
+    if (!html || typeof html !== 'string') return '';
+    let text = html;
+    text = text.replace(/<ol\b[^>]*>([\s\S]*?)<\/ol>/gi, (_, inner) => {
+        let idx = 1;
+        return '\n' + inner.replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, (_m, item) => `${idx++}. ${item}\n`) + '\n';
+    });
+    text = text.replace(/<ul\b[^>]*>([\s\S]*?)<\/ul>/gi, (_, inner) => {
+        return '\n' + inner.replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, (_m, item) => `• ${item}\n`) + '\n';
+    });
+    text = text
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<\/(?:p|div|h1|h2|h3|blockquote|li)>/gi, '\n')
+        .replace(/<(?:p|div|h1|h2|h3|blockquote)\b[^>]*>/gi, '\n')
+        .replace(/<[^>]+>/g, '');
+    text = decodeBasicHtmlEntities(text);
+    return text
+        .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+}
+
+function buildWelcomeEmailHtml(renderedBodyHtml) {
+    return `
+        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #eee; border-radius: 10px; background-color: #ffffff;">
+            <table role="presentation" style="width: 100%; border-collapse: collapse; border-bottom: 2px solid #eee; margin-bottom: 18px;">
+                <tr>
+                    <td style="width: 58px; padding-bottom: 12px; vertical-align: middle;">
+                        <img src="${WELCOME_LOGO_URL}" alt="PPAM Encarnación" width="48" height="48" style="display: block; border-radius: 10px; border: 0;">
+                    </td>
+                    <td style="padding-bottom: 12px; vertical-align: middle;">
+                        <h2 style="margin: 0; color: #5d7aa9; font-size: 22px; line-height: 1.2;">PPAM Encarnación</h2>
+                        <p style="margin: 3px 0 0 0; font-size: 13px; color: #6b7a90;">Programa de Predicación Pública</p>
+                    </td>
+                </tr>
+            </table>
+            <div style="font-size: 15px; color: #333333; line-height: 1.6;">
+                ${renderedBodyHtml}
+            </div>
+            <div style="text-align: center; margin-top: 24px;">
+                <a href="${WELCOME_APP_URL}" style="background-color: #5d7aa9; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 5px; font-weight: bold; display: inline-block; margin: 4px 6px;">Ir a la Aplicación</a>
+                <a href="${WELCOME_TUTORIALS_URL}" style="background-color: #f0f4f8; color: #5d7aa9; border: 1px solid #cdddf7; padding: 11px 20px; text-decoration: none; border-radius: 5px; font-weight: bold; display: inline-block; margin: 4px 6px;">Ver Video Tutoriales</a>
+            </div>
+            <p style="font-size: 12px; color: #999999; margin-top: 28px; text-align: center;">Este es un mensaje automático del sistema PPAM Encarnación. Por favor no responda a este correo.</p>
+        </div>
+    `;
+}
+
 function getCuandoPhraseForDaysBefore(daysBefore, formattedDate = '') {
     const parsed = parseInt(daysBefore, 10);
     const days = !isNaN(parsed) ? parsed : 1;
@@ -688,6 +947,77 @@ exports.sendCustomNotification = functions.https.onCall(async (data, context) =>
     });
 
     return { success: true, notified: recipientIds.length };
+});
+
+// Send Welcome Email when a new publisher / user account is created (or test from Admin)
+exports.sendWelcomeEmail = functions.https.onCall(async (data, context) => {
+    if (!context.auth) {
+        throw new functions.https.HttpsError('unauthenticated', 'Debe iniciar sesión.');
+    }
+    const db = admin.firestore();
+    if (!(await isCallerAdmin(db, context))) {
+        throw new functions.https.HttpsError('permission-denied', 'Solo administradores pueden enviar correos de bienvenida.');
+    }
+
+    const payload = data || {};
+    const recipientEmail = typeof payload.recipientEmail === 'string' ? payload.recipientEmail.trim() : '';
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!recipientEmail || !emailRegex.test(recipientEmail)) {
+        throw new functions.https.HttpsError('invalid-argument', 'Correo electrónico de destinatario inválido.');
+    }
+
+    const isTest = Boolean(payload.isTest);
+    const config = await getWelcomeEmailConfig(db);
+
+    if (!config.enabled && !isTest) {
+        return { success: true, sent: false, skipped: true, reason: 'disabled' };
+    }
+
+    const gmailEmail = process.env.GMAIL_EMAIL;
+    const transporter = getEmailTransporter();
+    if (!transporter || !gmailEmail) {
+        console.log('[CEREBRO] ⚠️ Credenciales de Gmail no configuradas. Omitiendo correo de bienvenida.');
+        return { success: false, sent: false, reason: 'email_not_configured' };
+    }
+
+    const rawSubject = (isTest && typeof payload.customSubject === 'string' && payload.customSubject.trim())
+        ? payload.customSubject.trim()
+        : config.subject;
+    let rawBodyHtml = config.bodyHtml;
+    if (isTest) {
+        if (typeof payload.customBodyHtml === 'string' && payload.customBodyHtml.trim()) {
+            rawBodyHtml = payload.customBodyHtml;
+        } else if (typeof payload.customBody === 'string' && payload.customBody.trim()) {
+            rawBodyHtml = plainTextToWelcomeHtml(payload.customBody);
+        }
+    }
+
+    const vars = {
+        firstName: payload.firstName,
+        lastName: payload.lastName,
+        username: payload.username,
+        password: payload.password
+    };
+
+    const subject = renderWelcomePlainTemplate(rawSubject, vars) || DEFAULT_WELCOME_EMAIL.subject;
+    const renderedBodyHtml = renderWelcomeHtmlBody(rawBodyHtml, vars);
+    const emailHtml = buildWelcomeEmailHtml(renderedBodyHtml);
+    const plainText = htmlToPlainText(renderedBodyHtml);
+
+    try {
+        await transporter.sendMail({
+            from: `"PPAM Encarnación" <${gmailEmail}>`,
+            to: recipientEmail,
+            subject: subject,
+            text: plainText,
+            html: emailHtml
+        });
+        console.log(`[CEREBRO] ✅ Correo de bienvenida${isTest ? ' (PRUEBA)' : ''} enviado a ${recipientEmail} (pubId: ${payload.publisherId || 'n/a'})`);
+        return { success: true, sent: true, to: recipientEmail };
+    } catch (error) {
+        console.error(`[CEREBRO] ❌ Error enviando correo de bienvenida a ${recipientEmail}:`, error.message);
+        return { success: false, sent: false, reason: 'send_failed', error: error.message };
+    }
 });
 
 async function commitUpdatesInChunks(db, docs, payload) {

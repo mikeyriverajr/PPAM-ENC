@@ -122,6 +122,8 @@ function cleanupAdminStateOnLogout() {
   currentEditPhotoUrl = '';
   adminNotifSettingsLoaded = false;
   adminNotificationSettingsCache = null;
+  welcomeEmailConfigLoaded = false;
+  welcomeEmailConfigCache = null;
   monthlyHighlightsLoaded = false;
   monthlyHighlightsCache = null;
   const previewContainer = document.getElementById('schedule-preview-container');
@@ -337,6 +339,21 @@ document.addEventListener("DOMContentLoaded", function() {
         emailInput.addEventListener('input', function() {
             document.getElementById('pub-email-notif-container').style.display = this.value.trim() ? 'flex' : 'none';
             if(!this.value.trim()) document.getElementById('pub-email-notif').checked = false;
+            updatePubWelcomeSendUi();
+        });
+    }
+    const usernameInput = document.getElementById('pub-username');
+    if (usernameInput) {
+        usernameInput.addEventListener('input', updatePubWelcomeSendUi);
+    }
+    const passwordInput = document.getElementById('pub-password');
+    if (passwordInput) {
+        passwordInput.addEventListener('input', updatePubWelcomeSendUi);
+    }
+    const sendWelcomeCheckbox = document.getElementById('pub-send-welcome');
+    if (sendWelcomeCheckbox) {
+        sendWelcomeCheckbox.addEventListener('change', function() {
+            welcomeSendCheckboxManuallyTouched = true;
         });
     }
 });
@@ -767,6 +784,11 @@ async function editPublisher(id) {
      document.getElementById('account-status-msg').innerText = "✅ Este publicador ya tiene cuenta vinculada.";
      document.getElementById('btn-unlink').style.display = 'inline-flex';
      document.getElementById('btn-reset-pw').style.display = 'block';
+     const welcomeContainer = document.getElementById('pub-welcome-send-container');
+     if (welcomeContainer) welcomeContainer.style.display = 'none';
+     const sendWelcomeCb = document.getElementById('pub-send-welcome');
+     if (sendWelcomeCb) sendWelcomeCb.checked = false;
+     welcomeSendCheckboxManuallyTouched = false;
   } else {
      currentLinkedUserDocId = null;
      document.getElementById('pub-username').value = '';
@@ -778,6 +800,12 @@ async function editPublisher(id) {
      document.getElementById('account-status-msg').innerText = "Opcional al crear un usuario nuevo.";
      document.getElementById('btn-unlink').style.display = 'none';
      document.getElementById('btn-reset-pw').style.display = 'none';
+     const welcomeContainer = document.getElementById('pub-welcome-send-container');
+     if (welcomeContainer) welcomeContainer.style.display = 'block';
+     const sendWelcomeCb = document.getElementById('pub-send-welcome');
+     if (sendWelcomeCb) sendWelcomeCb.checked = false;
+     welcomeSendCheckboxManuallyTouched = false;
+     updatePubWelcomeSendUi();
   }
   
   document.getElementById('pub-edit-modal').style.display = 'flex';
@@ -812,11 +840,16 @@ async function savePublisher() {
   const phoneRegex = /^\+\d+$/;
   if (phone && !phoneRegex.test(phone.replace(/\s/g, ''))) { showToast("El teléfono debe incluir el código de país (ej. +595)", "error"); return; }
   if (emergencyPhone && !phoneRegex.test(emergencyPhone.replace(/\s/g, ''))) { showToast("El tel. de emergencia debe incluir el código de país (ej. +595)", "error"); return; }
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  if (notificationEmail && !emailRegex.test(notificationEmail)) { showToast("El correo electrónico ingresado no es válido.", "error"); return; }
 
   const username = document.getElementById('pub-username').value.trim();
   const password = document.getElementById('pub-password').value;
   const role = document.getElementById('pub-role').value;
   const usernameIsDisabled = document.getElementById('pub-username').disabled;
+  const welcomeContainer = document.getElementById('pub-welcome-send-container');
+  const welcomeBoxVisible = Boolean(welcomeContainer && welcomeContainer.style.display !== 'none');
+  const shouldSendWelcome = Boolean(document.getElementById('pub-send-welcome')?.checked) && welcomeBoxVisible;
   
   if (!firstName || !lastName) { showToast('El nombre y apellido son obligatorios.', 'error'); return; }
 
@@ -841,6 +874,9 @@ async function savePublisher() {
   
   const pubData = { firstName, lastName, gender, status, isInactive, isTrainer, isShiftManager, partner: partnerId, partnerName, hardPair, maxShifts, phone, notificationEmail, emailNotificationsEnabled, emergencyName, emergencyPhone, availability, absences: absencesToSave, photoUrl: currentEditPhotoUrl || '' };
 
+  let savedPubId = id;
+  let credentialsCreated = false;
+
   try {
     if (id) {
       await db.collection('publishers').doc(id).update(pubData);
@@ -848,12 +884,14 @@ async function savePublisher() {
         const userCred = await secondaryAuth.createUserWithEmailAndPassword(email, password);
         await db.collection('users').doc(userCred.user.uid).set({ publisherId: id, role: role, username: username, requirePasswordChange: false });
         await secondaryAuth.signOut();
+        credentialsCreated = true;
       } else if (currentLinkedUserDocId) {
         await db.collection('users').doc(currentLinkedUserDocId).update({ role: role });
       }
-      showToast('Publicador actualizado exitosamente.');
+      if (!shouldSendWelcome) showToast('Publicador actualizado exitosamente.');
     } else {
       const newPubRef = await db.collection('publishers').add(pubData);
+      savedPubId = newPubRef.id;
       // Record created ID immediately so if Auth creation fails, a retry updates instead of duplicating
       document.getElementById('pub-id').value = newPubRef.id;
       document.getElementById('btn-delete-pub').style.display = 'inline-flex';
@@ -861,11 +899,86 @@ async function savePublisher() {
         const userCred = await secondaryAuth.createUserWithEmailAndPassword(email, password);
         await db.collection('users').doc(userCred.user.uid).set({ publisherId: newPubRef.id, role: role, username: username, requirePasswordChange: false });
         await secondaryAuth.signOut();
+        credentialsCreated = true;
       }
-      showToast('Publicador creado exitosamente.');
+      if (!shouldSendWelcome) showToast('Publicador creado exitosamente.');
     }
     closePubEditModal();
     setTimeout(() => { loadPublishers(); }, 500);
+
+    if (shouldSendWelcome) {
+      const welcomeCfg = await ensureWelcomeEmailSettingsLoaded();
+      if (welcomeCfg.enabled === false) {
+        showToast(id ? 'Publicador actualizado exitosamente.' : 'Publicador creado exitosamente.');
+        return;
+      }
+      const welcomeUsername = credentialsCreated ? username : '';
+      const welcomePassword = credentialsCreated ? password : '';
+
+      if (notificationEmail) {
+        if (typeof firebase.functions === 'function') {
+          try {
+            const sendWelcomeEmailFn = firebase.functions().httpsCallable('sendWelcomeEmail');
+            const res = await sendWelcomeEmailFn({
+              publisherId: savedPubId,
+              recipientEmail: notificationEmail,
+              firstName,
+              lastName,
+              username: welcomeUsername,
+              password: welcomePassword
+            });
+            if (res && res.data && res.data.sent) {
+              showToast(`Publicador guardado y correo de bienvenida enviado a ${notificationEmail}.`);
+            } else {
+              showToast('Publicador guardado, pero no se pudo enviar el correo. Puedes enviarlo por WhatsApp.', 'info');
+              openWelcomeWhatsAppModal({
+                firstName,
+                lastName,
+                phone,
+                username: welcomeUsername,
+                password: welcomePassword,
+                reason: 'email_failed',
+                bodyHtml: welcomeCfg.bodyHtml
+              });
+            }
+          } catch (fnErr) {
+            console.warn('Welcome email callable failed:', fnErr);
+            showToast('Publicador guardado, pero falló el envío del correo. Puedes enviarlo por WhatsApp.', 'info');
+            openWelcomeWhatsAppModal({
+              firstName,
+              lastName,
+              phone,
+              username: welcomeUsername,
+              password: welcomePassword,
+              reason: 'email_failed',
+              bodyHtml: welcomeCfg.bodyHtml
+            });
+          }
+        } else {
+          showToast('Publicador guardado. Servicio de correo no disponible; usa WhatsApp.', 'info');
+          openWelcomeWhatsAppModal({
+            firstName,
+            lastName,
+            phone,
+            username: welcomeUsername,
+            password: welcomePassword,
+            reason: 'email_failed',
+            bodyHtml: welcomeCfg.bodyHtml
+          });
+        }
+      } else {
+        showToast('Publicador guardado. Sin correo: puedes enviar la bienvenida por WhatsApp.', 'info');
+        openWelcomeWhatsAppModal({
+          firstName,
+          lastName,
+          phone,
+          username: welcomeUsername,
+          password: welcomePassword,
+          reason: 'no_email',
+          bodyHtml: welcomeCfg.bodyHtml
+        });
+      }
+    }
   } catch (error) { showToast('Error: ' + error.message, 'error'); }
 }
 
@@ -980,6 +1093,12 @@ function clearPublisherForm() {
   currentEditPhotoUrl = '';
   renderAdminPubPhotoPreview();
   document.getElementById('account-status-msg').innerText = "Opcional al crear un usuario nuevo.";
+  const welcomeContainer = document.getElementById('pub-welcome-send-container');
+  if (welcomeContainer) welcomeContainer.style.display = 'block';
+  const sendWelcomeCb = document.getElementById('pub-send-welcome');
+  if (sendWelcomeCb) sendWelcomeCb.checked = false;
+  welcomeSendCheckboxManuallyTouched = false;
+  updatePubWelcomeSendUi();
 }
 
 function filterPublishers() {
@@ -6244,10 +6363,12 @@ async function loadAdminNotificationCommandCenter() {
         await loadPublishers();
     }
     await ensureAdminNotificationSettingsLoaded(true);
+    await ensureWelcomeEmailSettingsLoaded(true);
     await loadTodayShiftParticipantIds();
 
     await setManualNotifAudience(manualNotifAudienceMode || 'active');
     updateManualNotifPreview();
+    renderWelcomeEmailEditor();
     renderAdminNotificationScenarios();
     await verifyNotificationSettingsInDatabase(false);
 }
@@ -7197,7 +7318,703 @@ async function saveAdminNotificationSettings() {
     }
 }
 
+// ==========================================
+// BIENVENIDA A NUEVOS USUARIOS (EMAIL + WHATSAPP)
+// ==========================================
+const WELCOME_APP_URL = 'https://ppam-enc.org/';
+const WELCOME_TUTORIALS_URL = 'https://ppam-enc.org/empezar.html';
+const WELCOME_LOGO_URL = 'https://ppam-enc.org/icon.png';
+
+const DEFAULT_WELCOME_EMAIL = {
+    enabled: true,
+    subject: '¡Bienvenido(a) a PPAM Encarnación! 🌟 Tus datos de acceso',
+    bodyHtml: [
+        '<p>¡Hola <strong>{nombre}</strong>!</p>',
+        '<p>¡Te damos una cálida bienvenida al <strong>Programa de Predicación Pública en Áreas Metropolitanas (PPAM) de Encarnación</strong>! Nos alegra muchísimo contar con tu participación en este privilegio de servicio.</p>',
+        '<p>Ya hemos creado tu cuenta en la aplicación de turnos. Aquí tienes tus datos para ingresar:</p>',
+        '<ul>',
+        '<li><strong>Aplicación:</strong> {app_url}</li>',
+        '<li><strong>Usuario:</strong> {usuario}</li>',
+        '<li><strong>Contraseña temporal:</strong> {contrasena}</li>',
+        '</ul>',
+        '<p><strong style="color: #5d7aa9;">Primeros pasos recomendados:</strong></p>',
+        '<ol>',
+        '<li>Ingresa a la aplicación con tu usuario y contraseña.</li>',
+        '<li>Ve a la pestaña <strong>«Mi Horario»</strong> y marca los días, horarios y puntos donde tienes disponibilidad.</li>',
+        '<li>En la pestaña <strong>«Perfil»</strong>, puedes subir tu foto, cambiar tu contraseña si lo deseas y activar las notificaciones para recibir recordatorios de tus turnos.</li>',
+        '<li>Si tienes dudas, preparamos videos cortos paso a paso aquí: {tutoriales_url}</li>',
+        '</ol>',
+        '<p>Si necesitas ayuda con tu cuenta o tus horarios, no dudes en escribirnos.</p>',
+        '<p>¡Que Jehová bendiga tu servicio!<br><strong>Equipo de Coordinación — PPAM Encarnación</strong></p>'
+    ].join('')
+};
+
+let welcomeEmailConfigCache = null;
+let welcomeEmailConfigLoaded = false;
+let welcomeEmailDbMeta = { existsInDb: false, updatedAt: null };
+let welcomeEmailQuill = null;
+let welcomeEmailQuillRange = null;
+let welcomeEmailPreviewMode = 'email';
+let welcomeEmailLastFocus = 'body';
+let welcomeQuillSuppressDirty = false;
+let welcomeSendCheckboxManuallyTouched = false;
+
+function plainTextToWelcomeHtmlClient(plainBody) {
+    if (!plainBody || typeof plainBody !== 'string') return '';
+    return plainBody
+        .split(/\r?\n\r?\n+/)
+        .map(para => `<p>${escapeAdminAttr(para).replace(/\r?\n/g, '<br>')}</p>`)
+        .join('');
+}
+
+function updatePubWelcomeSendUi() {
+    const container = document.getElementById('pub-welcome-send-container');
+    const checkbox = document.getElementById('pub-send-welcome');
+    const hint = document.getElementById('pub-welcome-send-hint');
+    if (!container || !checkbox || container.style.display === 'none') return;
+
+    const usernameEl = document.getElementById('pub-username');
+    const passwordEl = document.getElementById('pub-password');
+    const emailEl = document.getElementById('pub-email');
+
+    const usernameVal = usernameEl ? usernameEl.value.trim() : '';
+    const passwordVal = passwordEl ? passwordEl.value : '';
+    const emailVal = emailEl ? emailEl.value.trim() : '';
+    const hasNewCredentials = Boolean(usernameEl && !usernameEl.disabled && usernameVal.length > 0 && passwordVal.length >= 6);
+
+    if (!welcomeSendCheckboxManuallyTouched) {
+        checkbox.checked = hasNewCredentials;
+    }
+
+    if (hint) {
+        if (emailVal) {
+            hint.innerHTML = `Al guardar se enviará automáticamente un correo de bienvenida a <strong>${escapeAdminAttr(emailVal)}</strong>.`;
+        } else {
+            hint.innerText = 'Sin correo registrado: al guardar se abrirá la opción para enviarlo por WhatsApp.';
+        }
+    }
+}
+
+function getWelcomeTemplateVarsClient(vars = {}) {
+    const firstName = (vars.firstName || vars.nombre || '').toString().trim() || 'hermano(a)';
+    const lastName = (vars.lastName || vars.apellido || '').toString().trim();
+    const fullName = `${firstName} ${lastName}`.trim() || firstName;
+    const username = (vars.username || vars.usuario || '').toString().trim() || '(pendiente de asignar)';
+    const password = (vars.password || vars.contrasena || '').toString().trim() || '(pendiente de asignar)';
+    return {
+        nombre: firstName,
+        apellido: lastName,
+        nombre_completo: fullName,
+        usuario: username,
+        contrasena: password,
+        app_url: WELCOME_APP_URL,
+        tutoriales_url: WELCOME_TUTORIALS_URL
+    };
+}
+
+function renderWelcomePlainTemplateClient(templateStr, vars = {}) {
+    if (!templateStr || typeof templateStr !== 'string') return '';
+    const v = getWelcomeTemplateVarsClient(vars);
+    return templateStr
+        .replace(/\{nombre_completo\}/gi, v.nombre_completo)
+        .replace(/\{nombre\}/gi, v.nombre)
+        .replace(/\{apellido\}/gi, v.apellido)
+        .replace(/\{usuario\}/gi, v.usuario)
+        .replace(/\{contrasena\}/gi, v.contrasena)
+        .replace(/\{app_url\}/gi, v.app_url)
+        .replace(/\{tutoriales_url\}/gi, v.tutoriales_url);
+}
+
+const WELCOME_ALLOWED_TAGS_CLIENT = new Set([
+    'p', 'br', 'strong', 'b', 'em', 'i', 'u', 's',
+    'span', 'a', 'ul', 'ol', 'li', 'h1', 'h2', 'h3',
+    'div', 'blockquote', 'hr'
+]);
+
+const WELCOME_ALLOWED_STYLE_PROPS_CLIENT = new Set([
+    'color', 'background-color', 'font-size', 'font-weight',
+    'font-style', 'text-decoration', 'text-align'
+]);
+
+function filterWelcomeStyleDeclarationsClient(styleRaw) {
+    if (!styleRaw || typeof styleRaw !== 'string') return [];
+    const safeDecls = [];
+    styleRaw.split(';').forEach(part => {
+        const colonIdx = part.indexOf(':');
+        if (colonIdx <= 0) return;
+        const prop = part.slice(0, colonIdx).trim().toLowerCase();
+        const val = part.slice(colonIdx + 1).trim();
+        if (!WELCOME_ALLOWED_STYLE_PROPS_CLIENT.has(prop) || !val) return;
+        if (/(?:url\s*\(|expression\s*\(|javascript:|vbscript:|data:|[<>])/i.test(val)) return;
+        safeDecls.push(`${prop}: ${val}`);
+    });
+    return safeDecls;
+}
+
+function sanitizeAndInlineWelcomeHtmlClient(rawHtml) {
+    if (!rawHtml || typeof rawHtml !== 'string') return '';
+    const cleaned = rawHtml
+        .replace(/<(script|style|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+        .replace(/<(script|style|iframe|object|embed)\b[^>]*\/?>/gi, '');
+
+    return cleaned.replace(/<\/?([a-zA-Z0-9]+)(\s[^>]*)?\/?>/g, (fullMatch, rawTag, rawAttrs = '') => {
+        const tag = rawTag.toLowerCase();
+        if (!WELCOME_ALLOWED_TAGS_CLIENT.has(tag)) return '';
+        if (fullMatch.startsWith('</')) return `</${tag}>`;
+        if (tag === 'br' || tag === 'hr') return `<${tag}>`;
+
+        const styles = [];
+        if (tag === 'p') styles.push('margin: 0 0 12px 0');
+        else if (tag === 'ul' || tag === 'ol') styles.push('padding-left: 22px', 'margin: 0 0 12px 0');
+        else if (tag === 'li') styles.push('margin-bottom: 5px');
+        else if (tag === 'a') styles.push('color: #5d7aa9', 'font-weight: 600', 'text-decoration: underline');
+
+        const classMatch = rawAttrs.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+        const classVal = classMatch ? (classMatch[1] || classMatch[2] || classMatch[3] || '') : '';
+        classVal.split(/\s+/).forEach(cls => {
+            if (cls === 'ql-size-small') styles.push('font-size: 13px');
+            else if (cls === 'ql-size-large') styles.push('font-size: 20px');
+            else if (cls === 'ql-size-huge') styles.push('font-size: 26px');
+            else if (cls === 'ql-align-center') styles.push('text-align: center');
+            else if (cls === 'ql-align-right') styles.push('text-align: right');
+            else if (cls === 'ql-align-justify') styles.push('text-align: justify');
+        });
+
+        const styleMatch = rawAttrs.match(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+        if (styleMatch) {
+            const existingStyle = styleMatch[1] || styleMatch[2] || '';
+            styles.push(...filterWelcomeStyleDeclarationsClient(existingStyle));
+        }
+
+        let extraAttrs = '';
+        if (tag === 'a') {
+            const hrefMatch = rawAttrs.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+            const rawHref = hrefMatch ? (hrefMatch[1] || hrefMatch[2] || hrefMatch[3] || '').trim() : '';
+            const isSafeHref = /^(?:https?:\/\/|mailto:)/i.test(rawHref) ||
+                /^\{(?:app_url|tutoriales_url)\}$/i.test(rawHref);
+            const safeHref = isSafeHref ? escapeAdminAttr(rawHref) : WELCOME_APP_URL;
+            extraAttrs += ` href="${safeHref}" target="_blank" rel="noopener noreferrer"`;
+        }
+
+        const styleAttr = styles.length > 0 ? ` style="${escapeAdminAttr(styles.join('; '))}"` : '';
+        return `<${tag}${extraAttrs}${styleAttr}>`;
+    });
+}
+
+function renderWelcomeHtmlBodyClient(rawBodyHtml, vars = {}) {
+    const v = getWelcomeTemplateVarsClient(vars);
+    let html = sanitizeAndInlineWelcomeHtmlClient(rawBodyHtml);
+
+    html = html.replace(/href="([^"]*)"/gi, (m, hrefVal) => {
+        const updated = hrefVal
+            .replace(/\{app_url\}/gi, v.app_url)
+            .replace(/\{tutoriales_url\}/gi, v.tutoriales_url);
+        return `href="${updated}"`;
+    });
+
+    const appLink = `<a href="${v.app_url}" target="_blank" rel="noopener noreferrer" style="color: #5d7aa9; font-weight: 600; text-decoration: underline;">${v.app_url}</a>`;
+    const tutLink = `<a href="${v.tutoriales_url}" target="_blank" rel="noopener noreferrer" style="color: #5d7aa9; font-weight: 600; text-decoration: underline;">${v.tutoriales_url}</a>`;
+
+    return html
+        .replace(/\{app_url\}/gi, appLink)
+        .replace(/\{tutoriales_url\}/gi, tutLink)
+        .replace(/\{nombre_completo\}/gi, escapeAdminAttr(v.nombre_completo))
+        .replace(/\{nombre\}/gi, escapeAdminAttr(v.nombre))
+        .replace(/\{apellido\}/gi, escapeAdminAttr(v.apellido))
+        .replace(/\{usuario\}/gi, escapeAdminAttr(v.usuario))
+        .replace(/\{contrasena\}/gi, escapeAdminAttr(v.contrasena));
+}
+
+function decodeWelcomeEntitiesClient(str) {
+    return String(str || '')
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/&amp;/gi, '&')
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;/gi, "'");
+}
+
+function htmlToWhatsAppText(rawHtml, vars = null) {
+    if (!rawHtml || typeof rawHtml !== 'string') return '';
+    let text = rawHtml
+        .replace(/<(script|style|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+        .replace(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1>/gi, (_, _t, inner) => {
+            const trimmed = inner.trim();
+            if (!trimmed) return inner;
+            const leading = inner.match(/^\s*/)[0];
+            const trailing = inner.match(/\s*$/)[0];
+            return `${leading}*${trimmed}*${trailing}`;
+        })
+        .replace(/<(em|i)\b[^>]*>([\s\S]*?)<\/\1>/gi, (_, _t, inner) => {
+            const trimmed = inner.trim();
+            if (!trimmed) return inner;
+            const leading = inner.match(/^\s*/)[0];
+            const trailing = inner.match(/\s*$/)[0];
+            return `${leading}_${trimmed}_${trailing}`;
+        })
+        .replace(/<ol\b[^>]*>([\s\S]*?)<\/ol>/gi, (_, inner) => {
+            let idx = 1;
+            return '\n' + inner.replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, (_m, item) => `${idx++}. ${item.trim()}\n`) + '\n';
+        })
+        .replace(/<ul\b[^>]*>([\s\S]*?)<\/ul>/gi, (_, inner) => {
+            return '\n' + inner.replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, (_m, item) => `• ${item.trim()}\n`) + '\n';
+        })
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<\/(?:p|div|h1|h2|h3|blockquote|li)>/gi, '\n')
+        .replace(/<(?:p|div|h1|h2|h3|blockquote)\b[^>]*>/gi, '\n')
+        .replace(/<[^>]+>/g, '');
+
+    text = decodeWelcomeEntitiesClient(text)
+        .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+
+    if (vars) {
+        text = renderWelcomePlainTemplateClient(text, vars);
+    }
+    return text;
+}
+
+function formatAdminWhatsAppPhone(rawPhone) {
+    let cleanPhone = String(rawPhone || '').replace(/\D/g, '');
+    if (cleanPhone.startsWith('09')) cleanPhone = '595' + cleanPhone.substring(1);
+    else if (cleanPhone.startsWith('9') && cleanPhone.length === 9) cleanPhone = '595' + cleanPhone;
+    return cleanPhone;
+}
+
+function initWelcomeEmailQuill() {
+    if (welcomeEmailQuill) return welcomeEmailQuill;
+    const editorEl = document.getElementById('welcome-email-editor');
+    if (!editorEl || typeof Quill !== 'function') return null;
+
+    welcomeEmailQuill = new Quill('#welcome-email-editor', {
+        theme: 'snow',
+        modules: {
+            toolbar: [
+                [{ 'size': ['small', false, 'large', 'huge'] }],
+                ['bold', 'italic', 'underline'],
+                [{ 'color': [] }],
+                [{ 'list': 'ordered' }, { 'list': 'bullet' }],
+                [{ 'align': [] }],
+                ['link', 'clean']
+            ]
+        },
+        placeholder: 'Escribe aquí el mensaje de bienvenida para nuevos usuarios...'
+    });
+
+    welcomeEmailQuill.on('text-change', () => {
+        if (welcomeQuillSuppressDirty) return;
+        updateWelcomeEmailPreview();
+        markWelcomeEmailDirty();
+    });
+
+    welcomeEmailQuill.on('selection-change', (range) => {
+        if (range) {
+            welcomeEmailLastFocus = 'body';
+            welcomeEmailQuillRange = range;
+        }
+    });
+
+    return welcomeEmailQuill;
+}
+
+function getCurrentWelcomeEditorState() {
+    const enabledEl = document.getElementById('welcome-email-enabled');
+    const subjectEl = document.getElementById('welcome-email-subject');
+    const enabled = enabledEl ? Boolean(enabledEl.checked) : true;
+    const subject = (subjectEl && subjectEl.value.trim()) ? subjectEl.value.trim() : DEFAULT_WELCOME_EMAIL.subject;
+    let bodyHtml = DEFAULT_WELCOME_EMAIL.bodyHtml;
+    if (welcomeEmailQuill) {
+        const html = welcomeEmailQuill.root.innerHTML || '';
+        const text = (welcomeEmailQuill.getText() || '').trim();
+        if (text.length > 0 && html !== '<p><br></p>') {
+            bodyHtml = html;
+        }
+    } else if (welcomeEmailConfigCache && welcomeEmailConfigCache.bodyHtml) {
+        bodyHtml = welcomeEmailConfigCache.bodyHtml;
+    }
+    return { enabled, subject, bodyHtml };
+}
+
+function updateWelcomeEmailDbStatusBanner() {
+    const statusBox = document.getElementById('welcome-email-db-status');
+    if (!statusBox) return;
+    if (welcomeEmailDbMeta.existsInDb) {
+        const updatedDateStr = welcomeEmailDbMeta.updatedAt
+            ? new Date(welcomeEmailDbMeta.updatedAt).toLocaleString('es-PY')
+            : 'Fecha desconocida';
+        statusBox.innerHTML = `<strong style="color:#155724;">✅ Plantilla personalizada guardada</strong> en Firestore (<code>settings/welcome_email</code>) • Última edición: <strong>${escapeAdminAttr(updatedDateStr)}</strong>`;
+    } else {
+        statusBox.innerHTML = `<strong style="color:#2c5282;">ℹ️ Plantilla original activa:</strong> Puedes editar el texto, tamaño, colores o negrita y presionar <strong>Guardar Plantilla</strong>.`;
+    }
+}
+
+async function ensureWelcomeEmailSettingsLoaded(forceReload = false) {
+    if (welcomeEmailConfigLoaded && welcomeEmailConfigCache && !forceReload) {
+        return welcomeEmailConfigCache;
+    }
+    const fallback = { ...DEFAULT_WELCOME_EMAIL };
+    try {
+        const snap = await db.collection('settings').doc('welcome_email').get();
+        if (snap.exists) {
+            const data = snap.data() || {};
+            const subject = (typeof data.subject === 'string' && data.subject.trim()) ? data.subject.trim() : fallback.subject;
+            let bodyHtml = fallback.bodyHtml;
+            if (typeof data.bodyHtml === 'string' && data.bodyHtml.trim()) {
+                bodyHtml = data.bodyHtml;
+            } else if (typeof data.body === 'string' && data.body.trim()) {
+                bodyHtml = plainTextToWelcomeHtmlClient(data.body);
+            }
+            welcomeEmailConfigCache = {
+                enabled: typeof data.enabled === 'boolean' ? data.enabled : fallback.enabled,
+                subject,
+                bodyHtml
+            };
+            welcomeEmailDbMeta = { existsInDb: true, updatedAt: data.updatedAt || null };
+        } else {
+            welcomeEmailConfigCache = fallback;
+            welcomeEmailDbMeta = { existsInDb: false, updatedAt: null };
+        }
+        welcomeEmailConfigLoaded = true;
+    } catch (err) {
+        console.warn('Could not read settings/welcome_email:', err);
+        welcomeEmailConfigCache = fallback;
+        welcomeEmailDbMeta = { existsInDb: false, updatedAt: null };
+        welcomeEmailConfigLoaded = true;
+    }
+    updateWelcomeEmailDbStatusBanner();
+    return welcomeEmailConfigCache;
+}
+
+function renderWelcomeEmailEditor() {
+    const cfg = welcomeEmailConfigCache || { ...DEFAULT_WELCOME_EMAIL };
+    const enabledEl = document.getElementById('welcome-email-enabled');
+    const subjectEl = document.getElementById('welcome-email-subject');
+    if (enabledEl) enabledEl.checked = cfg.enabled !== false;
+    if (subjectEl) subjectEl.value = cfg.subject || DEFAULT_WELCOME_EMAIL.subject;
+
+    const quill = initWelcomeEmailQuill();
+    if (quill) {
+        welcomeQuillSuppressDirty = true;
+        quill.setText('');
+        quill.clipboard.dangerouslyPasteHTML(cfg.bodyHtml || DEFAULT_WELCOME_EMAIL.bodyHtml);
+        welcomeQuillSuppressDirty = false;
+    }
+
+    updateWelcomeEmailDbStatusBanner();
+    updateWelcomeEmailPreview();
+}
+
+function updateWelcomeEmailPreview() {
+    const state = getCurrentWelcomeEditorState();
+    const sampleVars = {
+        firstName: 'Juan',
+        lastName: 'Pérez',
+        username: 'juanperez',
+        password: 'ppam2026'
+    };
+
+    const renderedSubject = renderWelcomePlainTemplateClient(state.subject, sampleVars);
+    const renderedBodyHtml = renderWelcomeHtmlBodyClient(state.bodyHtml, sampleVars);
+
+    const emailBox = document.getElementById('welcome-preview-email-box');
+    if (emailBox) {
+        emailBox.innerHTML = `
+            <div style="font-size:0.82em; color:#4a5568; margin-bottom:8px; background:#fff; border:1px solid #e2e8f0; border-radius:6px; padding:7px 10px;">
+                <strong>Asunto:</strong> ${escapeAdminAttr(renderedSubject)}
+            </div>
+            <div style="font-family: Arial, sans-serif; padding: 16px; border: 1px solid #e2e8f0; border-radius: 10px; background: #ffffff;">
+                <div style="display:flex; align-items:center; gap:10px; border-bottom: 2px solid #eee; padding-bottom: 10px; margin-bottom: 14px;">
+                    <img src="icon.png" alt="PPAM Encarnación" width="40" height="40" style="border-radius:8px; display:block; flex-shrink:0;">
+                    <div>
+                        <div style="color:#5d7aa9; font-weight:700; font-size:1.08em; line-height:1.2;">PPAM Encarnación</div>
+                        <div style="color:#6b7a90; font-size:0.76em;">Programa de Predicación Pública</div>
+                    </div>
+                </div>
+                <div style="font-size:0.88em; color:#333; line-height:1.55;">
+                    ${renderedBodyHtml}
+                </div>
+                <div style="text-align:center; margin-top:16px; display:flex; justify-content:center; gap:8px; flex-wrap:wrap;">
+                    <span style="background:#5d7aa9; color:#fff; padding:8px 16px; border-radius:5px; font-weight:700; font-size:0.8em;">Ir a la Aplicación</span>
+                    <span style="background:#f0f4f8; color:#5d7aa9; border:1px solid #cdddf7; padding:7px 14px; border-radius:5px; font-weight:700; font-size:0.8em;">Ver Video Tutoriales</span>
+                </div>
+                <div style="font-size:0.72em; color:#999; margin-top:18px; text-align:center;">
+                    Este es un mensaje automático del sistema PPAM Encarnación. Por favor no responda a este correo.
+                </div>
+            </div>
+        `;
+    }
+
+    const waBox = document.getElementById('welcome-preview-wa-box');
+    if (waBox) {
+        waBox.innerText = htmlToWhatsAppText(state.bodyHtml, sampleVars);
+    }
+}
+
+function setWelcomePreviewMode(mode) {
+    welcomeEmailPreviewMode = mode === 'whatsapp' ? 'whatsapp' : 'email';
+    const emailBox = document.getElementById('welcome-preview-email-box');
+    const waBox = document.getElementById('welcome-preview-wa-box');
+    const btnEmail = document.getElementById('btn-welcome-prev-email');
+    const btnWa = document.getElementById('btn-welcome-prev-wa');
+
+    if (emailBox) emailBox.style.display = welcomeEmailPreviewMode === 'email' ? 'block' : 'none';
+    if (waBox) waBox.style.display = welcomeEmailPreviewMode === 'whatsapp' ? 'block' : 'none';
+
+    if (btnEmail) {
+        const active = welcomeEmailPreviewMode === 'email';
+        btnEmail.style.background = active ? '#5d7aa9' : '#fff';
+        btnEmail.style.color = active ? '#fff' : '#4a5568';
+        btnEmail.style.borderColor = active ? '#5d7aa9' : '#cbd5e0';
+    }
+    if (btnWa) {
+        const active = welcomeEmailPreviewMode === 'whatsapp';
+        btnWa.style.background = active ? '#25D366' : '#fff';
+        btnWa.style.color = active ? '#fff' : '#4a5568';
+        btnWa.style.borderColor = active ? '#25D366' : '#cbd5e0';
+    }
+}
+
+function insertWelcomeEmailVariable(token) {
+    if (welcomeEmailLastFocus === 'subject') {
+        const subjectEl = document.getElementById('welcome-email-subject');
+        if (subjectEl) {
+            const start = subjectEl.selectionStart !== undefined ? subjectEl.selectionStart : subjectEl.value.length;
+            const end = subjectEl.selectionEnd !== undefined ? subjectEl.selectionEnd : subjectEl.value.length;
+            subjectEl.value = subjectEl.value.slice(0, start) + token + subjectEl.value.slice(end);
+            subjectEl.focus();
+            if (typeof subjectEl.setSelectionRange === 'function') {
+                const pos = start + token.length;
+                subjectEl.setSelectionRange(pos, pos);
+            }
+            updateWelcomeEmailPreview();
+            markWelcomeEmailDirty();
+            return;
+        }
+    }
+
+    const quill = initWelcomeEmailQuill();
+    if (!quill) return;
+    const range = quill.getSelection(true) || welcomeEmailQuillRange;
+    const index = (range && typeof range.index === 'number') ? range.index : Math.max(0, quill.getLength() - 1);
+    quill.insertText(index, token, 'user');
+    quill.setSelection(index + token.length, 0, 'user');
+    updateWelcomeEmailPreview();
+    markWelcomeEmailDirty();
+}
+
+function handleWelcomeEmailEnabledToggle() {
+    markWelcomeEmailDirty();
+}
+
+function markWelcomeEmailDirty() {
+    const statusEl = document.getElementById('welcome-email-save-status');
+    if (statusEl) {
+        statusEl.style.color = '#d97706';
+        statusEl.style.fontWeight = '600';
+        statusEl.innerText = '⚠️ Cambios pendientes en la plantilla de bienvenida. Presiona "Guardar Plantilla".';
+    }
+}
+
+async function saveWelcomeEmailSettings() {
+    const state = getCurrentWelcomeEditorState();
+    const btn = document.getElementById('btn-save-welcome-email');
+    if (btn) btn.disabled = true;
+
+    const nowIso = new Date().toISOString();
+    try {
+        await db.collection('settings').doc('welcome_email').set({
+            enabled: state.enabled,
+            subject: state.subject,
+            bodyHtml: state.bodyHtml,
+            updatedAt: nowIso
+        }, { merge: true });
+
+        welcomeEmailConfigCache = { ...state };
+        welcomeEmailConfigLoaded = true;
+        welcomeEmailDbMeta = { existsInDb: true, updatedAt: nowIso };
+        updateWelcomeEmailDbStatusBanner();
+
+        const statusEl = document.getElementById('welcome-email-save-status');
+        if (statusEl) {
+            statusEl.style.color = '#28a745';
+            statusEl.style.fontWeight = '600';
+            statusEl.innerText = '✓ Plantilla de bienvenida guardada en Firestore.';
+        }
+        showToast('¡Plantilla de bienvenida guardada con éxito!');
+    } catch (err) {
+        console.error('Error saving welcome_email settings:', err);
+        showToast('Error al guardar plantilla de bienvenida: ' + err.message, 'error');
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function resetWelcomeEmailTemplate() {
+    const confirmed = await showConfirm(
+        '¿Restaurar el asunto y contenido del mensaje de bienvenida a sus valores originales?',
+        'Restaurar Plantilla',
+        '#5d7aa9'
+    );
+    if (!confirmed) return;
+
+    welcomeEmailConfigCache = { ...DEFAULT_WELCOME_EMAIL };
+    renderWelcomeEmailEditor();
+    markWelcomeEmailDirty();
+    showToast('Plantilla restaurada al texto original. Presiona "Guardar Plantilla" para confirmar.', 'info');
+}
+
+async function sendTestWelcomeEmailToAdmin() {
+    let targetEmail = '';
+    let targetFirst = 'Administrador';
+    let targetLast = '';
+
+    if (typeof currentUserPublisherId !== 'undefined' && currentUserPublisherId) {
+        const pub = allPublishers.find(p => p.id === currentUserPublisherId);
+        if (pub) {
+            targetFirst = pub.firstName || targetFirst;
+            targetLast = pub.lastName || '';
+            if (pub.notificationEmail) targetEmail = pub.notificationEmail.trim();
+        }
+    }
+    if (!targetEmail && auth.currentUser && auth.currentUser.email && !auth.currentUser.email.endsWith('@ppam.app')) {
+        targetEmail = auth.currentUser.email.trim();
+    }
+    if (!targetEmail) {
+        showToast('Tu usuario administrador no tiene un correo electrónico personal configurado en su perfil de publicador.', 'error');
+        return;
+    }
+
+    const state = getCurrentWelcomeEditorState();
+    const confirmed = await showConfirm(
+        `¿Enviar un correo de bienvenida de prueba a ${targetEmail} usando el diseño actual del editor?`,
+        'Enviar Prueba',
+        '#5d7aa9'
+    );
+    if (!confirmed) return;
+
+    if (typeof firebase.functions !== 'function') {
+        showToast('Cloud Functions no está disponible en este entorno.', 'error');
+        return;
+    }
+
+    try {
+        const sendWelcomeEmailFn = firebase.functions().httpsCallable('sendWelcomeEmail');
+        const res = await sendWelcomeEmailFn({
+            isTest: true,
+            recipientEmail: targetEmail,
+            firstName: targetFirst,
+            lastName: targetLast,
+            username: 'ejemplo.usuario',
+            password: 'ppam-prueba',
+            customSubject: state.subject,
+            customBodyHtml: state.bodyHtml
+        });
+        if (res && res.data && res.data.sent) {
+            showToast(`¡Correo de prueba enviado a ${targetEmail}! Revisa tu bandeja de entrada.`);
+        } else {
+            const reason = res && res.data && res.data.reason ? res.data.reason : 'error';
+            showToast(`No se pudo enviar el correo (${reason}). Verifica las credenciales de Gmail en Cloud Functions.`, 'error');
+        }
+    } catch (err) {
+        console.error('Error sending test welcome email:', err);
+        showToast('Error al enviar prueba (verifica que sendWelcomeEmail esté desplegada): ' + err.message, 'error');
+    }
+}
+
+function openWelcomeWhatsAppModal({ firstName, lastName, phone, username, password, reason, bodyHtml }) {
+    const modal = document.getElementById('welcome-whatsapp-modal');
+    const reasonEl = document.getElementById('welcome-wa-reason');
+    const phoneEl = document.getElementById('welcome-wa-phone');
+    const msgEl = document.getElementById('welcome-wa-message');
+    if (!modal || !msgEl) return;
+
+    const fullName = `${firstName || ''} ${lastName || ''}`.trim() || 'el nuevo publicador';
+    if (reasonEl) {
+        if (reason === 'email_failed') {
+            reasonEl.style.background = '#fff8e6';
+            reasonEl.style.borderColor = '#fbd38d';
+            reasonEl.style.color = '#975a16';
+            reasonEl.innerHTML = `⚠️ No se pudo enviar el correo a <strong>${escapeAdminAttr(fullName)}</strong>. Puedes enviarle el mensaje de bienvenida directamente por WhatsApp.`;
+        } else {
+            reasonEl.style.background = '#f0fdf4';
+            reasonEl.style.borderColor = '#bbf7d0';
+            reasonEl.style.color = '#166534';
+            reasonEl.innerHTML = `💬 <strong>${escapeAdminAttr(fullName)}</strong> no tiene correo registrado. Envía sus datos de bienvenida por WhatsApp:`;
+        }
+    }
+
+    if (phoneEl) phoneEl.value = phone || '';
+    const templateHtml = bodyHtml || (welcomeEmailConfigCache && welcomeEmailConfigCache.bodyHtml) || DEFAULT_WELCOME_EMAIL.bodyHtml;
+    msgEl.value = htmlToWhatsAppText(templateHtml, {
+        firstName,
+        lastName,
+        username,
+        password
+    });
+
+    modal.style.display = 'flex';
+}
+
+function closeWelcomeWhatsAppModal() {
+    const modal = document.getElementById('welcome-whatsapp-modal');
+    if (modal) modal.style.display = 'none';
+}
+
+function sendWelcomeViaWhatsApp() {
+    const phoneEl = document.getElementById('welcome-wa-phone');
+    const msgEl = document.getElementById('welcome-wa-message');
+    const message = msgEl ? msgEl.value.trim() : '';
+    if (!message) {
+        showToast('El mensaje está vacío.', 'error');
+        return;
+    }
+
+    const cleanPhone = formatAdminWhatsAppPhone(phoneEl ? phoneEl.value : '');
+    const encodedMsg = encodeURIComponent(message);
+    const waUrl = cleanPhone
+        ? `https://wa.me/${cleanPhone}?text=${encodedMsg}`
+        : `https://wa.me/?text=${encodedMsg}`;
+
+    window.open(waUrl, '_blank', 'noopener,noreferrer');
+}
+
+async function copyWelcomeWhatsAppMessage() {
+    const msgEl = document.getElementById('welcome-wa-message');
+    const message = msgEl ? msgEl.value : '';
+    if (!message) return;
+
+    try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(message);
+        } else {
+            msgEl.select();
+            document.execCommand('copy');
+        }
+        showToast('Mensaje de bienvenida copiado al portapapeles.');
+    } catch (err) {
+        msgEl.select();
+        showToast('No se pudo copiar automáticamente. Usa Ctrl+C.', 'info');
+    }
+}
+
 window.loadAdminNotificationCommandCenter = loadAdminNotificationCommandCenter;
+window.ensureWelcomeEmailSettingsLoaded = ensureWelcomeEmailSettingsLoaded;
+window.renderWelcomeEmailEditor = renderWelcomeEmailEditor;
+window.updateWelcomeEmailPreview = updateWelcomeEmailPreview;
+window.setWelcomePreviewMode = setWelcomePreviewMode;
+window.insertWelcomeEmailVariable = insertWelcomeEmailVariable;
+window.handleWelcomeEmailEnabledToggle = handleWelcomeEmailEnabledToggle;
+window.markWelcomeEmailDirty = markWelcomeEmailDirty;
+window.saveWelcomeEmailSettings = saveWelcomeEmailSettings;
+window.resetWelcomeEmailTemplate = resetWelcomeEmailTemplate;
+window.sendTestWelcomeEmailToAdmin = sendTestWelcomeEmailToAdmin;
+window.openWelcomeWhatsAppModal = openWelcomeWhatsAppModal;
+window.closeWelcomeWhatsAppModal = closeWelcomeWhatsAppModal;
+window.sendWelcomeViaWhatsApp = sendWelcomeViaWhatsApp;
+window.copyWelcomeWhatsAppMessage = copyWelcomeWhatsAppMessage;
+window.updatePubWelcomeSendUi = updatePubWelcomeSendUi;
 window.verifyNotificationSettingsInDatabase = verifyNotificationSettingsInDatabase;
 window.setManualNotifAudience = setManualNotifAudience;
 window.toggleManualNotifRecipientDrawer = toggleManualNotifRecipientDrawer;

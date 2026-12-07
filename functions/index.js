@@ -1464,3 +1464,747 @@ exports.resetUserPassword = functions.https.onCall(async (data, context) => {
         throw new functions.https.HttpsError('internal', 'No se pudo restablecer la contraseña: ' + error.message);
     }
 });
+
+// ==========================================
+// MONTHLY ADMIN OPERATIONAL REPORT EMAIL
+// ==========================================
+const MONTHLY_ADMIN_REPORT_SHORT_MONTHS = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+const DEFAULT_MONTHLY_ADMIN_REPORT_CONFIG = {
+    enabled: false,
+    dayOfMonth: 1,
+    sendHour: 8,
+    recipientPubIds: [],
+    customEmails: []
+};
+
+function isValidEmailAddress(email) {
+    if (!email || typeof email !== 'string') return false;
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+}
+
+function getBaseLocationName(name) {
+    if (!name) return '';
+    return String(name).trim().replace(/[\s\-_#()]*\d+\)?\s*$/, '').trim() || String(name).trim();
+}
+
+function getReportLocationName(name, fallback = '') {
+    const base = getBaseLocationName(name);
+    return base || fallback;
+}
+
+function getPreviousMonthKey(ym) {
+    const parts = String(ym || '').split('-').map(Number);
+    if (parts.length !== 2 || parts.some(n => isNaN(n))) return ym;
+    let year = parts[0];
+    let month = parts[1] - 1;
+    if (month < 1) {
+        month = 12;
+        year -= 1;
+    }
+    return `${year}-${String(month).padStart(2, '0')}`;
+}
+
+function getLastNMonthKeys(ym, count = 6) {
+    const keys = [];
+    let cur = ym;
+    for (let i = 0; i < count; i++) {
+        keys.unshift(cur);
+        cur = getPreviousMonthKey(cur);
+    }
+    return keys;
+}
+
+function getNextMonthStartDate(ym) {
+    const parts = String(ym || '').split('-').map(Number);
+    if (parts.length !== 2 || parts.some(n => isNaN(n))) return '9999-12-31';
+    let year = parts[0];
+    let month = parts[1] + 1;
+    if (month > 12) {
+        month = 1;
+        year += 1;
+    }
+    return `${year}-${String(month).padStart(2, '0')}-01`;
+}
+
+function formatMonthYearSpanish(ym) {
+    const parts = String(ym || '').split('-').map(Number);
+    if (parts.length !== 2 || parts.some(n => isNaN(n))) return String(ym || '');
+    const monthName = months[parts[1] - 1] || '';
+    return `${monthName} ${parts[0]}`;
+}
+
+function formatShortMonthSpanish(ym) {
+    const parts = String(ym || '').split('-').map(Number);
+    if (parts.length !== 2 || parts.some(n => isNaN(n))) return String(ym || '');
+    return MONTHLY_ADMIN_REPORT_SHORT_MONTHS[parts[1] - 1] || String(ym || '');
+}
+
+function isShiftFinishedInAsuncion(shift, nowAsuncion) {
+    if (!shift || !shift.date || !nowAsuncion || !nowAsuncion.dateStr) return false;
+    if (shift.date < nowAsuncion.dateStr) return true;
+    if (shift.date > nowAsuncion.dateStr) return false;
+    const endMinutes = parseShiftEndMinutes(shift.time);
+    if (endMinutes === null) return false;
+    const nowMinutes = (nowAsuncion.hour * 60) + (nowAsuncion.minute || 0);
+    return endMinutes <= nowMinutes;
+}
+
+async function getMonthlyAdminReportConfig(db) {
+    let raw = {};
+    try {
+        const snap = await db.collection('settings').doc('monthly_admin_report').get();
+        if (snap.exists && snap.data()) {
+            raw = snap.data();
+        }
+    } catch (err) {
+        console.warn('[CEREBRO] Error leyendo settings/monthly_admin_report:', err.message);
+    }
+
+    const parsedDay = parseInt(raw.dayOfMonth, 10);
+    const dayOfMonth = !isNaN(parsedDay) ? Math.min(28, Math.max(1, parsedDay)) : DEFAULT_MONTHLY_ADMIN_REPORT_CONFIG.dayOfMonth;
+
+    const parsedHour = parseInt(raw.sendHour, 10);
+    const sendHour = !isNaN(parsedHour) ? Math.min(23, Math.max(0, parsedHour)) : DEFAULT_MONTHLY_ADMIN_REPORT_CONFIG.sendHour;
+
+    const pubIdSet = new Set();
+    if (Array.isArray(raw.recipientPubIds)) {
+        raw.recipientPubIds.forEach(id => {
+            if (typeof id === 'string' && id.trim()) pubIdSet.add(id.trim());
+        });
+    }
+
+    const emailSeen = new Set();
+    const customEmails = [];
+    if (Array.isArray(raw.customEmails)) {
+        raw.customEmails.forEach(em => {
+            if (typeof em === 'string') {
+                const clean = em.trim();
+                const lower = clean.toLowerCase();
+                if (isValidEmailAddress(clean) && !emailSeen.has(lower)) {
+                    emailSeen.add(lower);
+                    customEmails.push(clean);
+                }
+            }
+        });
+    }
+
+    return {
+        enabled: raw.enabled === true,
+        dayOfMonth,
+        sendHour,
+        recipientPubIds: Array.from(pubIdSet),
+        customEmails,
+        lastSentMonth: typeof raw.lastSentMonth === 'string' ? raw.lastSentMonth : null,
+        lastSentAt: typeof raw.lastSentAt === 'string' ? raw.lastSentAt : null,
+        lastSentRecipients: Array.isArray(raw.lastSentRecipients) ? raw.lastSentRecipients : []
+    };
+}
+
+async function resolveMonthlyAdminReportRecipients(db, config) {
+    const seenLower = new Set();
+    const recipients = [];
+    const addEmail = (rawEmail) => {
+        if (!rawEmail || typeof rawEmail !== 'string') return;
+        const clean = rawEmail.trim();
+        const lower = clean.toLowerCase();
+        if (isValidEmailAddress(clean) && !seenLower.has(lower)) {
+            seenLower.add(lower);
+            recipients.push(clean);
+        }
+    };
+
+    const pubIds = Array.isArray(config && config.recipientPubIds) ? config.recipientPubIds : [];
+    if (pubIds.length > 0) {
+        const pubRefs = pubIds.map(id => db.collection('publishers').doc(id));
+        const pubDocs = await db.getAll(...pubRefs);
+        pubDocs.forEach(doc => {
+            if (doc.exists) {
+                const d = doc.data() || {};
+                addEmail(d.notificationEmail);
+            }
+        });
+    }
+
+    if (Array.isArray(config && config.customEmails)) {
+        config.customEmails.forEach(addEmail);
+    }
+
+    return recipients;
+}
+
+function buildDeltaDescriptor(currentVal, prevVal, isPercentagePoints = false) {
+    const diff = currentVal - prevVal;
+    if (isPercentagePoints) {
+        if (diff > 0) return { direction: 'up', color: '#15803d', text: `▲ +${diff} pts vs. mes anterior` };
+        if (diff < 0) return { direction: 'down', color: '#b91c1c', text: `▼ ${diff} pts vs. mes anterior` };
+        return { direction: 'flat', color: '#64748b', text: 'Sin cambio vs. mes anterior' };
+    }
+    if (prevVal === 0 && currentVal === 0) {
+        return { direction: 'flat', color: '#64748b', text: 'Sin datos en mes anterior' };
+    }
+    if (prevVal === 0 && currentVal > 0) {
+        return { direction: 'up', color: '#15803d', text: `▲ +${currentVal} vs. mes anterior` };
+    }
+    const pct = Math.round((diff / prevVal) * 100);
+    if (diff > 0) return { direction: 'up', color: '#15803d', text: `▲ +${pct}% (+${diff}) vs. mes anterior` };
+    if (diff < 0) return { direction: 'down', color: '#b91c1c', text: `▼ ${pct}% (${diff}) vs. mes anterior` };
+    return { direction: 'flat', color: '#64748b', text: 'Sin cambio vs. mes anterior' };
+}
+
+function computeSingleMonthAdminMetrics(monthKey, shiftsList, mergedByShiftId, publisherMap, nowAsuncion) {
+    let totalInteractions = 0;
+    let completedShifts = 0;
+    let cancelledShifts = 0;
+    let finishedShiftsWithParticipants = 0;
+    let reportedFinishedShifts = 0;
+    let totalSubmittedReports = 0;
+    let experiencesCount = 0;
+    const activePublisherIds = new Set();
+    const pendingShiftItems = [];
+    const locationMap = {};
+
+    const getPubName = (pid) => {
+        const p = publisherMap[pid];
+        if (!p) return 'Desconocido';
+        return `${p.firstName || ''} ${p.lastName || ''}`.trim() || 'Desconocido';
+    };
+
+    const ensureLoc = (locName) => {
+        const displayName = getReportLocationName(locName, 'Sin ubicación');
+        const key = displayName.toLowerCase();
+        if (!locationMap[key]) {
+            locationMap[key] = {
+                location: displayName,
+                completedShifts: 0,
+                cancelledShifts: 0,
+                pendingShifts: 0,
+                interactions: 0,
+                commentsCount: 0
+            };
+        }
+        return locationMap[key];
+    };
+
+    shiftsList.forEach(shift => {
+        if (!shift.date || !shift.date.startsWith(monthKey)) return;
+
+        const baseLocation = getReportLocationName(shift.location, 'Ubicación');
+        const locBucket = ensureLoc(shift.location);
+        const realParticipants = getRealParticipantIds(shift.participants);
+        const reportsMap = mergedByShiftId[shift.id] || {};
+        const reportKeys = Object.keys(reportsMap);
+        const shiftFinished = isShiftFinishedInAsuncion(shift, nowAsuncion);
+
+        if (shiftFinished && realParticipants.length > 0) {
+            finishedShiftsWithParticipants += 1;
+            realParticipants.forEach(pid => activePublisherIds.add(pid));
+            if (reportKeys.length > 0) {
+                reportedFinishedShifts += 1;
+            } else {
+                locBucket.pendingShifts += 1;
+                pendingShiftItems.push({
+                    shiftId: shift.id,
+                    date: shift.date,
+                    dateLabel: formatSpanishDate(shift.date),
+                    time: shift.time || '',
+                    location: baseLocation,
+                    participantsText: realParticipants.map(getPubName).join(', ')
+                });
+            }
+        }
+
+        let shiftHasCompleted = false;
+        let shiftHasCancelled = false;
+
+        reportKeys.forEach(pubId => {
+            const rep = reportsMap[pubId];
+            if (!rep) return;
+            totalSubmittedReports += 1;
+            activePublisherIds.add(pubId);
+            const repStatus = rep.reportStatus || 'completed';
+            const interactions = repStatus === 'completed' ? (Number(rep.interactions) || 0) : 0;
+            const comments = (rep.comments || '').trim();
+
+            if (repStatus === 'completed') {
+                shiftHasCompleted = true;
+                totalInteractions += interactions;
+                locBucket.interactions += interactions;
+            } else if (repStatus === 'partner') {
+                shiftHasCompleted = true;
+            } else if (repStatus === 'cancelled') {
+                shiftHasCancelled = true;
+            }
+
+            if (comments.length > 0) {
+                experiencesCount += 1;
+                locBucket.commentsCount += 1;
+            }
+        });
+
+        if (shiftHasCompleted) {
+            completedShifts += 1;
+            locBucket.completedShifts += 1;
+        } else if (shiftHasCancelled) {
+            cancelledShifts += 1;
+            locBucket.cancelledShifts += 1;
+        }
+    });
+
+    const reportCompletionRate = finishedShiftsWithParticipants > 0
+        ? Math.min(100, Math.round((reportedFinishedShifts / finishedShiftsWithParticipants) * 100))
+        : (totalSubmittedReports > 0 ? 100 : 0);
+
+    const locationBreakdown = Object.values(locationMap)
+        .filter(item => item.completedShifts > 0 || item.cancelledShifts > 0 || item.pendingShifts > 0 || item.interactions > 0)
+        .map(item => ({
+            ...item,
+            avgInteractions: item.completedShifts > 0 ? (item.interactions / item.completedShifts) : 0
+        }))
+        .sort((a, b) => b.interactions - a.interactions || b.completedShifts - a.completedShifts || a.location.localeCompare(b.location));
+
+    pendingShiftItems.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+
+    return {
+        monthKey,
+        totalInteractions,
+        completedShifts,
+        cancelledShifts,
+        pendingShiftsCount: pendingShiftItems.length,
+        pendingShiftItems,
+        finishedShiftsWithParticipants,
+        reportedFinishedShifts,
+        totalSubmittedReports,
+        reportCompletionRate,
+        experiencesCount,
+        activePublishersCount: activePublisherIds.size,
+        avgInteractionsPerShift: completedShifts > 0 ? (totalInteractions / completedShifts) : 0,
+        locationBreakdown
+    };
+}
+
+async function computeAdminMonthlyReportData(db, monthKey) {
+    const trendKeys = getLastNMonthKeys(monthKey, 6);
+    const oldestStart = `${trendKeys[0]}-01`;
+    const nextMonthStart = getNextMonthStartDate(monthKey);
+
+    const [shiftsSnap, pubsSnap] = await Promise.all([
+        db.collection('shifts').where('date', '>=', oldestStart).where('date', '<', nextMonthStart).get(),
+        db.collection('publishers').get()
+    ]);
+
+    const publisherMap = {};
+    const pubReportsByShiftId = {};
+    pubsSnap.forEach(doc => {
+        const d = doc.data() || {};
+        publisherMap[doc.id] = d;
+        if (d.shiftReports && typeof d.shiftReports === 'object') {
+            Object.keys(d.shiftReports).forEach(sId => {
+                if (!pubReportsByShiftId[sId]) pubReportsByShiftId[sId] = {};
+                pubReportsByShiftId[sId][doc.id] = d.shiftReports[sId];
+            });
+        }
+    });
+
+    const shiftsList = [];
+    const mergedByShiftId = {};
+    shiftsSnap.forEach(doc => {
+        const d = doc.data() || {};
+        shiftsList.push({ id: doc.id, ...d });
+        mergedByShiftId[doc.id] = {
+            ...(d.reports || {}),
+            ...(pubReportsByShiftId[doc.id] || {})
+        };
+    });
+
+    const nowAsuncion = getAsuncionDateAndTime(new Date());
+    const current = computeSingleMonthAdminMetrics(monthKey, shiftsList, mergedByShiftId, publisherMap, nowAsuncion);
+    const prevMonthKey = getPreviousMonthKey(monthKey);
+    const previous = computeSingleMonthAdminMetrics(prevMonthKey, shiftsList, mergedByShiftId, publisherMap, nowAsuncion);
+
+    const trend6m = trendKeys.map(ym => {
+        const m = ym === monthKey
+            ? current
+            : (ym === prevMonthKey ? previous : computeSingleMonthAdminMetrics(ym, shiftsList, mergedByShiftId, publisherMap, nowAsuncion));
+        return {
+            ym,
+            shortLabel: formatShortMonthSpanish(ym),
+            label: formatMonthYearSpanish(ym),
+            interactions: m.totalInteractions,
+            completedShifts: m.completedShifts
+        };
+    });
+
+    const deltas = {
+        interactions: buildDeltaDescriptor(current.totalInteractions, previous.totalInteractions, false),
+        completedShifts: buildDeltaDescriptor(current.completedShifts, previous.completedShifts, false),
+        reportCompletionRate: buildDeltaDescriptor(current.reportCompletionRate, previous.reportCompletionRate, true)
+    };
+
+    return {
+        monthKey,
+        monthLabel: formatMonthYearSpanish(monthKey),
+        prevMonthKey,
+        prevMonthLabel: formatMonthYearSpanish(prevMonthKey),
+        current,
+        previous,
+        deltas,
+        trend6m
+    };
+}
+
+function buildMonthlyAdminReportEmailHtml(data, options = {}) {
+    const isTest = Boolean(options && options.isTest);
+    const cur = data.current;
+    const maxTrendVal = Math.max(10, ...data.trend6m.map(item => Number(item.interactions) || 0));
+
+    const testBannerHtml = isTest ? `
+        <tr>
+            <td style="padding: 0 24px 14px 24px;">
+                <div style="background: #fef3c7; border: 1px solid #f59e0b; border-radius: 8px; padding: 10px 14px; font-size: 12.5px; color: #92400e;">
+                    <strong>CORREO DE PRUEBA:</strong> Este envío manual te permite previsualizar el Informe Mensual (Admin) correspondiente a <strong>${escapeHtml(data.monthLabel)}</strong>.
+                </div>
+            </td>
+        </tr>
+    ` : '';
+
+    const trendCellsHtml = data.trend6m.map(item => {
+        const val = Number(item.interactions) || 0;
+        const shifts = Number(item.completedShifts) || 0;
+        const isActive = item.ym === data.monthKey;
+        const barH = val > 0 ? Math.max(6, Math.round((val / maxTrendVal) * 105)) : 2;
+        const barColor = isActive ? '#2c5282' : (val > 0 ? '#8aa3c7' : '#e2e8f0');
+        const textColor = isActive ? '#1e293b' : '#64748b';
+        return `
+            <td width="16.6%" valign="bottom" align="center" style="padding: 0 4px;">
+                <div style="font-size: 12px; font-weight: ${isActive ? '700' : '600'}; color: ${textColor}; margin-bottom: 5px;">${val}</div>
+                <div style="width: 34px; height: ${barH}px; background-color: ${barColor}; border-radius: 4px 4px 0 0; margin: 0 auto;"></div>
+                <div style="border-top: 1px solid #cbd5e1; padding-top: 6px; font-size: 11.5px; font-weight: ${isActive ? '700' : '600'}; color: ${textColor};">${escapeHtml(item.shortLabel)}</div>
+                <div style="font-size: 10.5px; color: #94a3b8; margin-top: 2px;">${shifts} ${shifts === 1 ? 'turno' : 'turnos'}</div>
+            </td>
+        `;
+    }).join('');
+
+    const locRowsHtml = cur.locationBreakdown.length > 0
+        ? cur.locationBreakdown.map(loc => `
+            <tr>
+                <td style="padding: 9px 10px; border-bottom: 1px solid #e2e8f0; font-weight: 600; color: #1e293b; text-align: left;">${escapeHtml(loc.location)}</td>
+                <td style="padding: 9px 8px; border-bottom: 1px solid #e2e8f0; text-align: right; color: #334155;">${loc.completedShifts}</td>
+                <td style="padding: 9px 8px; border-bottom: 1px solid #e2e8f0; text-align: right; color: ${loc.cancelledShifts > 0 ? '#b91c1c' : '#64748b'};">${loc.cancelledShifts}</td>
+                <td style="padding: 9px 8px; border-bottom: 1px solid #e2e8f0; text-align: right; color: ${loc.pendingShifts > 0 ? '#b45309' : '#64748b'}; font-weight: ${loc.pendingShifts > 0 ? '700' : '400'};">${loc.pendingShifts}</td>
+                <td style="padding: 9px 8px; border-bottom: 1px solid #e2e8f0; text-align: right; font-weight: 700; color: #1e293b;">${loc.interactions}</td>
+                <td style="padding: 9px 8px; border-bottom: 1px solid #e2e8f0; text-align: right; color: #334155;">${loc.avgInteractions.toFixed(1)}</td>
+                <td style="padding: 9px 8px; border-bottom: 1px solid #e2e8f0; text-align: right; color: #334155;">${loc.commentsCount}</td>
+            </tr>
+        `).join('')
+        : `<tr><td colspan="7" style="padding: 16px; text-align: center; color: #64748b;">Sin actividad registrada en ${escapeHtml(data.monthLabel)}.</td></tr>`;
+
+    const maxPendingShown = 25;
+    const shownPending = cur.pendingShiftItems.slice(0, maxPendingShown);
+    const extraPendingCount = cur.pendingShiftItems.length - shownPending.length;
+    const pendingHtml = cur.pendingShiftItems.length > 0
+        ? `
+            <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse: collapse;">
+                ${shownPending.map(item => `
+                    <tr>
+                        <td style="padding: 9px 12px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; font-size: 12.5px;">
+                            <div style="color: #1e293b;"><strong>${escapeHtml(item.dateLabel)}</strong> &middot; <span style="color: #475569;">${escapeHtml(item.time)}</span> &middot; <strong style="color: #2c5282;">${escapeHtml(item.location)}</strong></div>
+                            <div style="color: #64748b; font-size: 11.5px; margin-top: 2px;">Asignados: ${escapeHtml(item.participantsText)}</div>
+                        </td>
+                    </tr>
+                    <tr><td height="6" style="font-size: 0; line-height: 0;">&nbsp;</td></tr>
+                `).join('')}
+            </table>
+            ${extraPendingCount > 0 ? `<p style="margin: 6px 0 0 0; font-size: 12px; color: #64748b;">...y ${extraPendingCount} turno(s) adicional(es) sin informe. Revisa la lista completa en la aplicación.</p>` : ''}
+        `
+        : `<p style="margin: 0; font-size: 13px; color: #15803d; font-weight: 600;">Todos los turnos finalizados de ${escapeHtml(data.monthLabel)} cuentan con informe.</p>`;
+
+    return `<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Informe Mensual Admin - ${escapeHtml(data.monthLabel)}</title>
+</head>
+<body style="margin: 0; padding: 0; background-color: #f1f5f9; font-family: 'Segoe UI', Arial, Helvetica, sans-serif; color: #1e293b;">
+<table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color: #f1f5f9; padding: 20px 10px;">
+  <tr>
+    <td align="center">
+      <table width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width: 640px; background-color: #ffffff; border: 1px solid #dce4ee; border-radius: 12px; overflow: hidden;">
+        <tr>
+          <td style="padding: 22px 24px 16px 24px; border-bottom: 2px solid #2c5282; background-color: #ffffff;">
+            <div style="font-size: 11px; font-weight: 700; color: #5d7aa9; letter-spacing: 0.6px; text-transform: uppercase;">PPAM Encarnación &middot; Informe Operativo Interno (Solo Administradores)</div>
+            <h1 style="margin: 6px 0 4px 0; font-size: 24px; color: #1e293b; line-height: 1.2;">${escapeHtml(data.monthLabel)}</h1>
+            <div style="font-size: 12.5px; color: #64748b;">
+              <strong style="color: #334155;">${cur.activePublishersCount}</strong> publicadores activos &middot; Comparado con ${escapeHtml(data.prevMonthLabel)}
+            </div>
+          </td>
+        </tr>
+        <tr><td height="16" style="font-size: 0; line-height: 0;">&nbsp;</td></tr>
+        ${testBannerHtml}
+        <tr>
+          <td style="padding: 0 24px;">
+            <table width="100%" cellpadding="0" cellspacing="0" border="0">
+              <tr>
+                <td width="49%" valign="top" style="border: 1px solid #dce4ee; border-radius: 8px; padding: 12px 14px; background: #f8fafd;">
+                  <div style="font-size: 10.5px; font-weight: 700; color: #64748b; text-transform: uppercase;">Interacciones Totales</div>
+                  <div style="font-size: 26px; font-weight: 700; color: #1e293b; margin: 4px 0;">${cur.totalInteractions}</div>
+                  <div style="font-size: 11.5px; color: ${data.deltas.interactions.color}; font-weight: 600;">${escapeHtml(data.deltas.interactions.text)}</div>
+                </td>
+                <td width="2%">&nbsp;</td>
+                <td width="49%" valign="top" style="border: 1px solid #dce4ee; border-radius: 8px; padding: 12px 14px; background: #f8fafd;">
+                  <div style="font-size: 10.5px; font-weight: 700; color: #64748b; text-transform: uppercase;">Turnos Completados</div>
+                  <div style="font-size: 26px; font-weight: 700; color: #1e293b; margin: 4px 0;">${cur.completedShifts}</div>
+                  <div style="font-size: 11.5px; color: ${data.deltas.completedShifts.color}; font-weight: 600;">${escapeHtml(data.deltas.completedShifts.text)}</div>
+                </td>
+              </tr>
+              <tr><td colspan="3" height="10" style="font-size: 0; line-height: 0;">&nbsp;</td></tr>
+              <tr>
+                <td width="49%" valign="top" style="border: 1px solid #dce4ee; border-radius: 8px; padding: 12px 14px; background: #f8fafd;">
+                  <div style="font-size: 10.5px; font-weight: 700; color: #64748b; text-transform: uppercase;">Tasa de Informes</div>
+                  <div style="font-size: 26px; font-weight: 700; color: #1e293b; margin: 4px 0;">${cur.reportCompletionRate}%</div>
+                  <div style="font-size: 11.5px; color: ${data.deltas.reportCompletionRate.color}; font-weight: 600;">${escapeHtml(data.deltas.reportCompletionRate.text)}</div>
+                </td>
+                <td width="2%">&nbsp;</td>
+                <td width="49%" valign="top" style="border: 1px solid #dce4ee; border-radius: 8px; padding: 12px 14px; background: #f8fafd;">
+                  <div style="font-size: 10.5px; font-weight: 700; color: #64748b; text-transform: uppercase;">Sin Informe / Cancelados</div>
+                  <div style="font-size: 26px; font-weight: 700; color: #1e293b; margin: 4px 0;">${cur.pendingShiftsCount} <span style="font-size: 15px; color: #64748b; font-weight: 600;">/ ${cur.cancelledShifts}</span></div>
+                  <div style="font-size: 11.5px; color: #64748b;">Prom. ${cur.avgInteractionsPerShift.toFixed(1)} interacc. por turno</div>
+                </td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding: 12px 24px 16px 24px; font-size: 12.5px; color: #64748b;">
+            Operación interna de ${escapeHtml(data.monthLabel)}: <strong style="color: #334155;">${cur.activePublishersCount}</strong> publicadores activos &middot; <strong style="color: #334155;">${cur.reportedFinishedShifts} de ${cur.finishedShiftsWithParticipants}</strong> turnos finalizados informados &middot; <strong style="color: #334155;">${cur.experiencesCount}</strong> comentarios recibidos
+          </td>
+        </tr>
+        <tr>
+          <td style="padding: 0 24px 18px 24px;">
+            <div style="border: 1px solid #dce4ee; border-radius: 8px; padding: 14px 14px 12px 14px;">
+              <div style="font-size: 13.5px; font-weight: 700; color: #1e293b; margin-bottom: 12px;">Tendencia Operativa de 6 Meses (Interacciones)</div>
+              <table width="100%" cellpadding="0" cellspacing="0" border="0">
+                <tr>
+                  ${trendCellsHtml}
+                </tr>
+              </table>
+            </div>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding: 0 24px 18px 24px;">
+            <div style="border: 1px solid #dce4ee; border-radius: 8px; padding: 14px;">
+              <div style="font-size: 13.5px; font-weight: 700; color: #1e293b; margin-bottom: 10px;">Desglose por Ubicación</div>
+              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse: collapse; font-size: 12px;">
+                <thead>
+                  <tr style="background: #f8fafc;">
+                    <th style="padding: 8px 10px; text-align: left; border-bottom: 1px solid #cbd5e1; color: #475569;">Ubicación</th>
+                    <th style="padding: 8px 8px; text-align: right; border-bottom: 1px solid #cbd5e1; color: #475569;">Complet.</th>
+                    <th style="padding: 8px 8px; text-align: right; border-bottom: 1px solid #cbd5e1; color: #475569;">Cancel.</th>
+                    <th style="padding: 8px 8px; text-align: right; border-bottom: 1px solid #cbd5e1; color: #475569;">Sin Inf.</th>
+                    <th style="padding: 8px 8px; text-align: right; border-bottom: 1px solid #cbd5e1; color: #475569;">Interacc.</th>
+                    <th style="padding: 8px 8px; text-align: right; border-bottom: 1px solid #cbd5e1; color: #475569;">Prom.</th>
+                    <th style="padding: 8px 8px; text-align: right; border-bottom: 1px solid #cbd5e1; color: #475569;">Coment.</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${locRowsHtml}
+                </tbody>
+              </table>
+            </div>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding: 0 24px 20px 24px;">
+            <div style="border: 1px solid #dce4ee; border-radius: 8px; padding: 14px;">
+              <div style="font-size: 13.5px; font-weight: 700; color: #1e293b; margin-bottom: 10px;">Seguimiento: Turnos Finalizados sin Informe (${cur.pendingShiftsCount})</div>
+              ${pendingHtml}
+            </div>
+          </td>
+        </tr>
+        <tr>
+          <td align="center" style="padding: 4px 24px 22px 24px;">
+            <a href="https://ppam-enc.org/?view=admin" style="display: inline-block; background-color: #2c5282; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 13.5px; padding: 11px 22px; border-radius: 7px;">Abrir Informe en la App</a>
+            <div style="font-size: 11px; color: #94a3b8; margin-top: 14px;">
+              Mensaje automático enviado según la configuración de Informe Mensual (Admin) en PPAM Encarnación.
+            </div>
+          </td>
+        </tr>
+      </table>
+    </td>
+  </tr>
+</table>
+</body>
+</html>`;
+}
+
+async function sendMonthlyAdminReportEmails(recipients, subject, htmlBody) {
+    const gmailEmail = process.env.GMAIL_EMAIL;
+    const transporter = getEmailTransporter();
+    if (!transporter || !gmailEmail) {
+        return { transporterMissing: true, sent: [], failed: [] };
+    }
+
+    const sent = [];
+    const failed = [];
+    for (const email of recipients) {
+        try {
+            await transporter.sendMail({
+                from: `"PPAM Encarnación" <${gmailEmail}>`,
+                to: email,
+                subject,
+                html: htmlBody
+            });
+            sent.push(email);
+            console.log(`[CEREBRO] ✅ Informe Mensual Admin enviado a: ${email}`);
+        } catch (err) {
+            console.error(`[CEREBRO] ❌ Error enviando Informe Mensual Admin a ${email}:`, err);
+            failed.push({ email, error: err.message });
+        }
+    }
+    return { transporterMissing: false, sent, failed };
+}
+
+// Scheduled Cloud Function: Monthly Admin Operational Report Email (checks hourly in America/Asuncion)
+exports.sendMonthlyAdminReport = onSchedule({
+    schedule: "0 * * * *",
+    timeZone: "America/Asuncion",
+    timeoutSeconds: 300
+}, async (event) => {
+    const db = admin.firestore();
+    const config = await getMonthlyAdminReportConfig(db);
+    if (!config.enabled) {
+        return null;
+    }
+
+    const { dateStr, hour } = getAsuncionDateAndTime(new Date());
+    const dateParts = dateStr.split('-').map(Number);
+    const currentYear = dateParts[0];
+    const currentMonth = dateParts[1];
+    const currentDay = dateParts[2];
+
+    if (currentDay !== config.dayOfMonth || hour !== config.sendHour) {
+        return null;
+    }
+
+    const currentYm = `${currentYear}-${String(currentMonth).padStart(2, '0')}`;
+    const targetMonthKey = getPreviousMonthKey(currentYm);
+
+    if (config.lastSentMonth === targetMonthKey) {
+        console.log(`[CEREBRO] Informe Mensual Admin para ${targetMonthKey} ya fue enviado anteriormente. Omitiendo.`);
+        return null;
+    }
+
+    const recipients = await resolveMonthlyAdminReportRecipients(db, config);
+    if (recipients.length === 0) {
+        console.warn('[CEREBRO] ⚠️ Informe Mensual Admin habilitado pero sin destinatarios con correo válido.');
+        return null;
+    }
+
+    const gmailEmail = process.env.GMAIL_EMAIL;
+    const transporter = getEmailTransporter();
+    if (!transporter || !gmailEmail) {
+        console.warn('[CEREBRO] ⚠️ Credenciales de Gmail no configuradas en variables de entorno. Omitiendo Informe Mensual Admin.');
+        return null;
+    }
+
+    const reportData = await computeAdminMonthlyReportData(db, targetMonthKey);
+    const htmlBody = buildMonthlyAdminReportEmailHtml(reportData, { isTest: false });
+    const subject = `📊 Informe Mensual Admin — ${reportData.monthLabel} | PPAM Encarnación`;
+
+    const result = await sendMonthlyAdminReportEmails(recipients, subject, htmlBody);
+    if (result.sent.length > 0) {
+        await db.collection('settings').doc('monthly_admin_report').set({
+            lastSentMonth: targetMonthKey,
+            lastSentAt: new Date().toISOString(),
+            lastSentRecipients: result.sent
+        }, { merge: true });
+    }
+
+    return null;
+});
+
+// Callable Cloud Function: Send a test email of the Informe Mensual (Admin) without affecting monthly dedupe
+exports.sendTestMonthlyAdminReport = functions.https.onCall(async (data, context) => {
+    if (!context.auth) {
+        throw new functions.https.HttpsError('unauthenticated', 'The function must be called while authenticated.');
+    }
+
+    const db = admin.firestore();
+    if (!(await isCallerAdmin(db, context))) {
+        throw new functions.https.HttpsError('permission-denied', 'Only administrators can send test admin reports.');
+    }
+
+    let monthKey = '';
+    if (data && typeof data.monthKey === 'string' && /^\d{4}-\d{2}$/.test(data.monthKey.trim())) {
+        monthKey = data.monthKey.trim();
+    } else {
+        const { dateStr } = getAsuncionDateAndTime(new Date());
+        monthKey = getPreviousMonthKey(dateStr.slice(0, 7));
+    }
+
+    let targetEmail = '';
+    if (data && typeof data.targetEmail === 'string' && isValidEmailAddress(data.targetEmail.trim())) {
+        targetEmail = data.targetEmail.trim();
+    } else if (
+        context.auth.token &&
+        context.auth.token.email &&
+        !context.auth.token.email.endsWith('@ppam.app') &&
+        isValidEmailAddress(context.auth.token.email)
+    ) {
+        targetEmail = context.auth.token.email.trim();
+    } else {
+        const userDoc = await db.collection('users').doc(context.auth.uid).get();
+        const pubId = userDoc.exists ? userDoc.data().publisherId : null;
+        if (pubId) {
+            const pubDoc = await db.collection('publishers').doc(pubId).get();
+            const pubEmail = pubDoc.exists ? (pubDoc.data().notificationEmail || '').trim() : '';
+            if (isValidEmailAddress(pubEmail)) {
+                targetEmail = pubEmail;
+            }
+        }
+    }
+
+    if (!targetEmail) {
+        throw new functions.https.HttpsError('invalid-argument', 'No se encontró un correo electrónico válido para enviar la prueba.');
+    }
+
+    const gmailEmail = process.env.GMAIL_EMAIL;
+    const transporter = getEmailTransporter();
+    if (!transporter || !gmailEmail) {
+        throw new functions.https.HttpsError('failed-precondition', 'Las credenciales de correo Gmail no están configuradas en el servidor.');
+    }
+
+    const reportData = await computeAdminMonthlyReportData(db, monthKey);
+    const htmlBody = buildMonthlyAdminReportEmailHtml(reportData, { isTest: true });
+    const subject = `[PRUEBA] 📊 Informe Mensual Admin — ${reportData.monthLabel} | PPAM Encarnación`;
+
+    const result = await sendMonthlyAdminReportEmails([targetEmail], subject, htmlBody);
+    if (result.sent.length === 0) {
+        const errMsg = result.failed[0] ? result.failed[0].error : 'Error desconocido al enviar correo.';
+        throw new functions.https.HttpsError('internal', 'No se pudo enviar el correo de prueba: ' + errMsg);
+    }
+
+    return {
+        success: true,
+        monthKey,
+        monthLabel: reportData.monthLabel,
+        recipients: result.sent
+    };
+});
+
+if (process.env.PPAM_TEST_EXPORTS === '1') {
+    exports._testHelpers = {
+        getBaseLocationName,
+        getReportLocationName,
+        getPreviousMonthKey,
+        getLastNMonthKeys,
+        getNextMonthStartDate,
+        formatMonthYearSpanish,
+        formatShortMonthSpanish,
+        isShiftFinishedInAsuncion,
+        buildDeltaDescriptor,
+        computeSingleMonthAdminMetrics,
+        buildMonthlyAdminReportEmailHtml
+    };
+}

@@ -100,7 +100,7 @@ service cloud.firestore {
 
     // 6. SETTINGS (Encargados del Día, etc.)
     match /settings/{settingId} {
-      allow read: if isSignedIn();
+      allow read: if settingId == 'monthly_admin_report' ? isAdmin() : isSignedIn();
       allow write: if isAdmin(); 
     }
 

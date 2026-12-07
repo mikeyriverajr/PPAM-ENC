@@ -1613,6 +1613,10 @@
                         <span style="font-size: 0.84em; color: #64748b;">Uso exclusivo de administradores · No visible para publicadores</span>
                     </div>
                     <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                        <button type="button" onclick="openMonthlyAdminReportConfigModal()" class="btn-action" style="background: #eef4ff; color: #2c5282; border: 1px solid #cdddf7; padding: 8px 14px; font-size: 0.85em; white-space: nowrap;">
+                            <span class="material-symbols-outlined" style="font-size: 17px;">mail</span> Envío Mensual
+                            <span id="hl-admin-monthly-email-badge" style="margin-left: 4px; padding: 2px 7px; border-radius: 999px; font-size: 0.78em; font-weight: 700; background: #e2e8f0; color: #475569;">Desactivado</span>
+                        </button>
                         <button type="button" onclick="printAdminReportPdf()" class="btn-action" style="background: #ffffff; color: #1e293b; border: 1px solid #cbd5e1; padding: 8px 14px; font-size: 0.85em; white-space: nowrap;">
                             <span class="material-symbols-outlined" style="font-size: 17px;">print</span> Imprimir / PDF (Admin)
                         </button>
@@ -1855,6 +1859,23 @@
             </div>
         </div>
 
+        <!-- Module 1.75: Monthly Admin Operational Report Email -->
+        <div class="panel" style="margin-bottom: 24px;">
+            <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; border-bottom: 1px solid #f0f0f0; padding-bottom: 16px; margin-bottom: 16px;">
+                <div style="flex: 1; min-width: 240px;">
+                    <h3 style="margin: 0; color: #2c5282; display: flex; align-items: center; gap: 8px; font-size: 1.3em;">
+                        <span class="material-symbols-outlined" style="color: #5d7aa9;">assessment</span> Informe Mensual Operativo (Correo para Administradores)
+                    </h3>
+                    <p style="color: #666; font-size: 0.92em; margin: 5px 0 0 0;">
+                        Envía automáticamente cada mes el Informe Mensual (Admin) del mes anterior por correo electrónico a los administradores seleccionados.
+                    </p>
+                </div>
+            </div>
+            <div id="monthly-report-config-notif-body">
+                <p style="color: #666; text-align: center;">Cargando configuración del informe mensual...</p>
+            </div>
+        </div>
+
         <!-- Module 2: Automatic Notification Scenarios & Rules -->
         <div class="panel">
             <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; border-bottom: 1px solid #f0f0f0; padding-bottom: 16px; margin-bottom: 18px;">
@@ -1894,6 +1915,20 @@
                 </button>
             </div>
         </div>
+    </div>
+
+    <div id="monthly-report-config-modal" class="modal" onclick="if(event.target === this) closeMonthlyAdminReportConfigModal()">
+      <div class="modal-content" style="max-width: 680px; width: 94%;">
+        <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #e2e8f0; padding-bottom: 12px; margin-bottom: 16px;">
+          <h3 style="margin: 0; color: #2c5282; display: flex; align-items: center; gap: 8px; font-size: 1.15em;">
+            <span class="material-symbols-outlined" style="color: #5d7aa9;">mail</span> Envío Mensual Automático (Informe Admin)
+          </h3>
+          <button type="button" onclick="closeMonthlyAdminReportConfigModal()" style="background: transparent; border: none; font-size: 24px; color: #64748b; cursor: pointer; line-height: 1;">&times;</button>
+        </div>
+        <div id="monthly-report-config-modal-body">
+          <p style="color: #666; text-align: center;">Cargando configuración...</p>
+        </div>
+      </div>
     </div>
 
     <div id="stats-modal" class="modal">
@@ -2076,6 +2111,6 @@
 <script src="firebase-config.js"></script>
 <script>window.PPAM_UNIFIED_APP = true;</script>
 <script src="app.js?v=30"></script>
-<script src="app-admin.js?v=31"></script>
+<script src="app-admin.js?v=32"></script>
 </body>
 </html>

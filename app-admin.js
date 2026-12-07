@@ -4229,6 +4229,7 @@ function jumpToStarCommentsForMonth(monthKey) {
 function renderAdminMonthlyReport() {
     const container = document.getElementById('hl-admin-report-content');
     const monthKey = getSelectedHighlightsMonth();
+    ensureMonthlyAdminReportConfigLoaded().then(() => updateMonthlyAdminReportBadge());
     if (!container) return;
 
     if (!monthKey) {
@@ -6364,11 +6365,15 @@ async function loadAdminNotificationCommandCenter() {
     }
     await ensureAdminNotificationSettingsLoaded(true);
     await ensureWelcomeEmailSettingsLoaded(true);
+    await ensureMonthlyAdminReportConfigLoaded(true);
+    await loadAdminUsersForMonthlyReport(true);
     await loadTodayShiftParticipantIds();
 
     await setManualNotifAudience(manualNotifAudienceMode || 'active');
     updateManualNotifPreview();
     renderWelcomeEmailEditor();
+    renderMonthlyAdminReportConfigUI('notif');
+    updateMonthlyAdminReportBadge();
     renderAdminNotificationScenarios();
     await verifyNotificationSettingsInDatabase(false);
 }
@@ -8056,6 +8061,471 @@ window.unpublishMonthlyHighlights = unpublishMonthlyHighlights;
 window.downloadMonthlyHighlightsPng = downloadMonthlyHighlightsPng;
 window.printMonthlyHighlightsPdf = printMonthlyHighlightsPdf;
 window.printAdminReportPdf = printAdminReportPdf;
+
+// ==========================================
+// MONTHLY ADMIN OPERATIONAL REPORT EMAIL CONFIG
+// ==========================================
+const DEFAULT_MONTHLY_ADMIN_REPORT_CONFIG = {
+    enabled: false,
+    dayOfMonth: 1,
+    sendHour: 8,
+    recipientPubIds: [],
+    customEmails: [],
+    lastSentMonth: null,
+    lastSentAt: null,
+    lastSentRecipients: [],
+    updatedAt: null
+};
+
+let monthlyAdminReportConfigCache = null;
+let monthlyAdminReportConfigLoaded = false;
+let monthlyAdminReportDbExists = false;
+let monthlyAdminReportAdminsCache = [];
+let monthlyAdminReportAdminsLoaded = false;
+
+function isValidMonthlyReportEmail(email) {
+    return typeof email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+}
+
+function normalizeMonthlyAdminReportConfig(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const parsedDay = parseInt(src.dayOfMonth, 10);
+    const dayOfMonth = !isNaN(parsedDay) ? Math.min(28, Math.max(1, parsedDay)) : DEFAULT_MONTHLY_ADMIN_REPORT_CONFIG.dayOfMonth;
+    const parsedHour = parseInt(src.sendHour, 10);
+    const sendHour = !isNaN(parsedHour) ? Math.min(23, Math.max(0, parsedHour)) : DEFAULT_MONTHLY_ADMIN_REPORT_CONFIG.sendHour;
+
+    const recipientPubIds = Array.isArray(src.recipientPubIds)
+        ? Array.from(new Set(src.recipientPubIds.filter(id => typeof id === 'string' && id.trim()).map(id => id.trim())))
+        : [];
+    const customEmails = Array.isArray(src.customEmails)
+        ? Array.from(new Set(src.customEmails.filter(em => isValidMonthlyReportEmail(em)).map(em => em.trim())))
+        : [];
+
+    return {
+        enabled: src.enabled === true,
+        dayOfMonth,
+        sendHour,
+        recipientPubIds,
+        customEmails,
+        lastSentMonth: typeof src.lastSentMonth === 'string' ? src.lastSentMonth : null,
+        lastSentAt: typeof src.lastSentAt === 'string' ? src.lastSentAt : null,
+        lastSentRecipients: Array.isArray(src.lastSentRecipients) ? src.lastSentRecipients : [],
+        updatedAt: typeof src.updatedAt === 'string' ? src.updatedAt : null
+    };
+}
+
+async function ensureMonthlyAdminReportConfigLoaded(forceReload = false) {
+    if (monthlyAdminReportConfigLoaded && monthlyAdminReportConfigCache && !forceReload) {
+        return monthlyAdminReportConfigCache;
+    }
+    try {
+        const snap = await db.collection('settings').doc('monthly_admin_report').get();
+        if (snap.exists) {
+            monthlyAdminReportDbExists = true;
+            monthlyAdminReportConfigCache = normalizeMonthlyAdminReportConfig(snap.data());
+        } else {
+            monthlyAdminReportDbExists = false;
+            monthlyAdminReportConfigCache = normalizeMonthlyAdminReportConfig(DEFAULT_MONTHLY_ADMIN_REPORT_CONFIG);
+        }
+        monthlyAdminReportConfigLoaded = true;
+    } catch (err) {
+        console.warn('Could not read settings/monthly_admin_report:', err);
+        if (!monthlyAdminReportConfigCache) {
+            monthlyAdminReportConfigCache = normalizeMonthlyAdminReportConfig(DEFAULT_MONTHLY_ADMIN_REPORT_CONFIG);
+        }
+    }
+    return monthlyAdminReportConfigCache;
+}
+
+async function loadAdminUsersForMonthlyReport(forceReload = false) {
+    if (monthlyAdminReportAdminsLoaded && !forceReload) {
+        return monthlyAdminReportAdminsCache;
+    }
+    if (!allPublishers || allPublishers.length === 0) {
+        await loadPublishers();
+    }
+    try {
+        const snap = await db.collection('users').where('role', '==', 'admin').get();
+        const byPubId = new Map();
+        snap.forEach(doc => {
+            const u = doc.data() || {};
+            const pubId = typeof u.publisherId === 'string' ? u.publisherId.trim() : '';
+            if (!pubId || byPubId.has(pubId)) return;
+            const pub = allPublishers.find(p => p.id === pubId);
+            const name = pub
+                ? `${pub.firstName || ''} ${pub.lastName || ''}`.trim() || (u.username || 'Administrador')
+                : (u.username || 'Administrador');
+            const email = pub && typeof pub.notificationEmail === 'string' ? pub.notificationEmail.trim() : '';
+            byPubId.set(pubId, {
+                uid: doc.id,
+                publisherId: pubId,
+                name,
+                email: isValidMonthlyReportEmail(email) ? email : ''
+            });
+        });
+        monthlyAdminReportAdminsCache = Array.from(byPubId.values()).sort((a, b) => a.name.localeCompare(b.name, 'es'));
+        monthlyAdminReportAdminsLoaded = true;
+    } catch (err) {
+        console.warn('Could not load admin users for monthly report:', err);
+        monthlyAdminReportAdminsCache = [];
+    }
+    return monthlyAdminReportAdminsCache;
+}
+
+function updateMonthlyAdminReportBadge() {
+    const badge = document.getElementById('hl-admin-monthly-email-badge');
+    if (!badge) return;
+    const cfg = monthlyAdminReportConfigCache || DEFAULT_MONTHLY_ADMIN_REPORT_CONFIG;
+    if (cfg.enabled) {
+        badge.textContent = `Activo · Día ${cfg.dayOfMonth}`;
+        badge.style.background = '#dcfce7';
+        badge.style.color = '#166534';
+    } else {
+        badge.textContent = 'Desactivado';
+        badge.style.background = '#e2e8f0';
+        badge.style.color = '#475569';
+    }
+}
+
+function getPreviousMonthKeyFromCurrentAsuncion() {
+    const now = new Date();
+    const fmt = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Asuncion',
+        year: 'numeric',
+        month: '2-digit'
+    });
+    const parts = fmt.formatToParts(now);
+    const y = parts.find(p => p.type === 'year')?.value || String(now.getFullYear());
+    const m = parts.find(p => p.type === 'month')?.value || String(now.getMonth() + 1).padStart(2, '0');
+    return getPreviousMonthKey(`${y}-${m}`);
+}
+
+function parseMonthlyReportCustomEmails(rawStr) {
+    const tokens = String(rawStr || '')
+        .split(/[\n,;]+/)
+        .map(s => s.trim())
+        .filter(Boolean);
+    const valid = [];
+    const invalid = [];
+    const seen = new Set();
+    tokens.forEach(tok => {
+        if (!isValidMonthlyReportEmail(tok)) {
+            invalid.push(tok);
+        } else {
+            const lower = tok.toLowerCase();
+            if (!seen.has(lower)) {
+                seen.add(lower);
+                valid.push(tok);
+            }
+        }
+    });
+    return { valid, invalid };
+}
+
+function renderMonthlyAdminReportConfigUI(scope = 'notif') {
+    const containerId = scope === 'modal' ? 'monthly-report-config-modal-body' : 'monthly-report-config-notif-body';
+    const container = document.getElementById(containerId);
+    if (!container) return;
+
+    const cfg = monthlyAdminReportConfigCache || normalizeMonthlyAdminReportConfig(DEFAULT_MONTHLY_ADMIN_REPORT_CONFIG);
+    const selectedSet = new Set(cfg.recipientPubIds || []);
+    const admins = monthlyAdminReportAdminsCache || [];
+
+    const dayOptions = Array.from({ length: 28 }, (_, i) => {
+        const d = i + 1;
+        return `<option value="${d}" ${cfg.dayOfMonth === d ? 'selected' : ''}>Día ${d}</option>`;
+    }).join('');
+
+    const hourOptions = Array.from({ length: 24 }, (_, h) => {
+        const label = `${String(h).padStart(2, '0')}:00`;
+        return `<option value="${h}" ${cfg.sendHour === h ? 'selected' : ''}>${label} (Asunción)</option>`;
+    }).join('');
+
+    const adminsHtml = admins.length > 0
+        ? admins.map(adm => {
+            const hasEmail = Boolean(adm.email);
+            const checked = hasEmail && selectedSet.has(adm.publisherId);
+            return `
+                <label style="display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid ${checked ? '#93c5fd' : '#e2e8f0'}; background: ${hasEmail ? (checked ? '#eff6ff' : '#ffffff') : '#f8fafc'}; border-radius: 7px; cursor: ${hasEmail ? 'pointer' : 'not-allowed'}; opacity: ${hasEmail ? '1' : '0.72'}; margin: 0;">
+                    <input type="checkbox" class="mar-${scope}-admin-cb" value="${escapeAdminAttr(adm.publisherId)}" ${checked ? 'checked' : ''} ${hasEmail ? '' : 'disabled'} onchange="updateMonthlyAdminReportSummary('${scope}')" style="width: 16px; height: 16px; accent-color: #2c5282; margin: 0;">
+                    <div style="min-width: 0; flex: 1;">
+                        <div style="font-weight: 600; font-size: 0.88em; color: #1e293b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtmlForHighlights(adm.name)}</div>
+                        <div style="font-size: 0.78em; color: ${hasEmail ? '#475569' : '#b45309'}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${hasEmail ? escapeHtmlForHighlights(adm.email) : 'Sin correo configurado en su perfil'}</div>
+                    </div>
+                </label>
+            `;
+        }).join('')
+        : `<p style="margin: 0; font-size: 0.85em; color: #64748b;">No se encontraron usuarios administradores con perfil vinculado en <code>users</code>. Puedes ingresar correos manualmente abajo.</p>`;
+
+    const lastSentText = cfg.lastSentMonth
+        ? `Último envío automático: <strong>${escapeHtmlForHighlights(formatMonthYearSpanish(cfg.lastSentMonth))}</strong>` +
+          (cfg.lastSentAt ? ` (${escapeHtmlForHighlights(new Date(cfg.lastSentAt).toLocaleString('es-PY'))})` : '')
+        : 'Aún no se ha realizado ningún envío automático mensual.';
+
+    const dbStatusText = monthlyAdminReportDbExists
+        ? `<strong style="color:#155724;">✅ Configuración guardada</strong> en Firestore (<code>settings/monthly_admin_report</code>)`
+        : `<strong style="color:#2c5282;">ℹ️ Configuración por defecto</strong> (desactivado hasta guardar)`;
+
+    const testMonthLabel = scope === 'modal' && getSelectedHighlightsMonth()
+        ? formatMonthYearSpanish(getSelectedHighlightsMonth())
+        : formatMonthYearSpanish(getPreviousMonthKeyFromCurrentAsuncion());
+
+    container.innerHTML = `
+        <div style="display: flex; flex-direction: column; gap: 15px;">
+            <div style="background: #f8fafd; border: 1px solid #dce4ee; border-left: 4px solid #5d7aa9; border-radius: 8px; padding: 10px 14px; font-size: 0.84em; color: #334155; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+                <div>${dbStatusText}</div>
+                <div style="color: #64748b;">${lastSentText}</div>
+            </div>
+
+            <label style="display: flex; align-items: center; gap: 10px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 11px 14px; cursor: pointer; margin: 0;">
+                <input type="checkbox" id="mar-${scope}-enabled" ${cfg.enabled ? 'checked' : ''} onchange="updateMonthlyAdminReportSummary('${scope}')" style="width: 18px; height: 18px; accent-color: #28a745; margin: 0;">
+                <div>
+                    <div style="font-weight: 700; color: #1e293b; font-size: 0.94em;">Activar envío mensual automático por correo electrónico</div>
+                    <div style="font-size: 0.82em; color: #64748b;">Envía el Informe Mensual (Admin) completo (KPIs, tendencia de 6 meses, desglose por ubicación y turnos sin informe).</div>
+                </div>
+            </label>
+
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px;">
+                <div class="form-group" style="margin: 0;">
+                    <label for="mar-${scope}-day" style="color: #2c5282; font-size: 0.88em; margin-bottom: 5px;">Día del mes para enviar</label>
+                    <select id="mar-${scope}-day" onchange="updateMonthlyAdminReportSummary('${scope}')" style="width: 100%; padding: 9px 11px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 0.9em; background: #fff;">
+                        ${dayOptions}
+                    </select>
+                </div>
+                <div class="form-group" style="margin: 0;">
+                    <label for="mar-${scope}-hour" style="color: #2c5282; font-size: 0.88em; margin-bottom: 5px;">Hora de envío</label>
+                    <select id="mar-${scope}-hour" onchange="updateMonthlyAdminReportSummary('${scope}')" style="width: 100%; padding: 9px 11px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 0.9em; background: #fff;">
+                        ${hourOptions}
+                    </select>
+                </div>
+            </div>
+            <div style="font-size: 0.8em; color: #64748b; margin-top: -8px;">
+                Cada mes en esa fecha y hora se enviará automáticamente el informe del <strong>mes calendario anterior</strong> (ej. el día 1 de mayo se envía abril).
+            </div>
+
+            <div>
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px;">
+                    <label style="margin: 0; color: #2c5282; font-size: 0.9em; font-weight: 700;">Administradores destinatarios</label>
+                    <span id="mar-${scope}-recipient-count" style="font-size: 0.8em; font-weight: 700; color: #2c5282; background: #eef4ff; border: 1px solid #cdddf7; padding: 2px 9px; border-radius: 999px;">0 correos</span>
+                </div>
+                <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; max-height: 210px; overflow-y: auto; padding: 2px;">
+                    ${adminsHtml}
+                </div>
+            </div>
+
+            <div class="form-group" style="margin: 0;">
+                <label for="mar-${scope}-custom-emails" style="color: #2c5282; font-size: 0.88em; margin-bottom: 5px;">Correos adicionales (opcional, separados por coma)</label>
+                <input type="text" id="mar-${scope}-custom-emails" value="${escapeAdminAttr((cfg.customEmails || []).join(', '))}" oninput="updateMonthlyAdminReportSummary('${scope}')" placeholder="ej. coordinador@gmail.com, otro@gmail.com" style="width: 100%; padding: 9px 11px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 0.9em; box-sizing: border-box;">
+                <div style="font-size: 0.78em; color: #64748b; margin-top: 4px;">Útil para cuentas maestras o administradores sin perfil de publicador vinculado.</div>
+            </div>
+
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding-top: 10px; border-top: 1px solid #e2e8f0;">
+                <button type="button" id="btn-mar-${scope}-test" onclick="sendTestMonthlyAdminReportEmail('${scope}')" style="background: #eef4ff; color: #2c5282; border: 1px solid #cdddf7; padding: 9px 14px; border-radius: 6px; font-size: 0.85em; font-weight: 600; cursor: pointer;">
+                    🧪 Probar correo conmigo (${escapeHtmlForHighlights(testMonthLabel)})
+                </button>
+                <button type="button" id="btn-mar-${scope}-save" onclick="saveMonthlyAdminReportConfig('${scope}')" class="btn-action btn-primary" style="padding: 9px 18px; font-size: 0.88em;">
+                    <span class="material-symbols-outlined" style="font-size: 17px;">save</span> Guardar Configuración
+                </button>
+            </div>
+        </div>
+    `;
+
+    updateMonthlyAdminReportSummary(scope);
+}
+
+function updateMonthlyAdminReportSummary(scope = 'notif') {
+    const countEl = document.getElementById(`mar-${scope}-recipient-count`);
+    if (!countEl) return;
+
+    const emails = new Set();
+    document.querySelectorAll(`.mar-${scope}-admin-cb:checked`).forEach(cb => {
+        const adm = monthlyAdminReportAdminsCache.find(a => a.publisherId === cb.value);
+        if (adm && isValidMonthlyReportEmail(adm.email)) {
+            emails.add(adm.email.toLowerCase());
+        }
+    });
+    const customInput = document.getElementById(`mar-${scope}-custom-emails`);
+    if (customInput) {
+        const parsed = parseMonthlyReportCustomEmails(customInput.value);
+        parsed.valid.forEach(em => emails.add(em.toLowerCase()));
+    }
+
+    const n = emails.size;
+    countEl.textContent = `${n} ${n === 1 ? 'correo' : 'correos'}`;
+}
+
+async function openMonthlyAdminReportConfigModal() {
+    const modal = document.getElementById('monthly-report-config-modal');
+    if (!modal) return;
+    modal.style.display = 'flex';
+
+    const bodyEl = document.getElementById('monthly-report-config-modal-body');
+    if (bodyEl) {
+        bodyEl.innerHTML = '<p style="color: #666; text-align: center;">Cargando configuración...</p>';
+    }
+
+    await Promise.all([
+        ensureMonthlyAdminReportConfigLoaded(true),
+        loadAdminUsersForMonthlyReport(false)
+    ]);
+    renderMonthlyAdminReportConfigUI('modal');
+    updateMonthlyAdminReportBadge();
+}
+
+function closeMonthlyAdminReportConfigModal() {
+    const modal = document.getElementById('monthly-report-config-modal');
+    if (modal) modal.style.display = 'none';
+}
+
+async function saveMonthlyAdminReportConfig(scope = 'notif') {
+    const enabledEl = document.getElementById(`mar-${scope}-enabled`);
+    const dayEl = document.getElementById(`mar-${scope}-day`);
+    const hourEl = document.getElementById(`mar-${scope}-hour`);
+    const customEl = document.getElementById(`mar-${scope}-custom-emails`);
+
+    const enabled = Boolean(enabledEl && enabledEl.checked);
+    const dayOfMonth = Math.min(28, Math.max(1, parseInt(dayEl ? dayEl.value : '1', 10) || 1));
+    const sendHour = Math.min(23, Math.max(0, parseInt(hourEl ? hourEl.value : '8', 10) || 0));
+
+    const recipientPubIds = [];
+    const selectedAdminEmails = new Set();
+    document.querySelectorAll(`.mar-${scope}-admin-cb:checked`).forEach(cb => {
+        if (cb.value) {
+            recipientPubIds.push(cb.value);
+            const adm = monthlyAdminReportAdminsCache.find(a => a.publisherId === cb.value);
+            if (adm && isValidMonthlyReportEmail(adm.email)) {
+                selectedAdminEmails.add(adm.email.toLowerCase());
+            }
+        }
+    });
+
+    const parsedCustom = parseMonthlyReportCustomEmails(customEl ? customEl.value : '');
+    if (parsedCustom.invalid.length > 0) {
+        showToast(`Correo(s) inválido(s): ${parsedCustom.invalid.join(', ')}`, 'error');
+        return;
+    }
+
+    const totalUniqueEmails = new Set([...selectedAdminEmails, ...parsedCustom.valid.map(e => e.toLowerCase())]);
+    if (enabled && totalUniqueEmails.size === 0) {
+        showToast('Selecciona al menos un administrador con correo o ingresa un correo adicional para activar el envío automático.', 'error');
+        return;
+    }
+
+    const btn = document.getElementById(`btn-mar-${scope}-save`);
+    if (btn) btn.disabled = true;
+
+    const nowIso = new Date().toISOString();
+    const updatedBy = (auth && auth.currentUser && (auth.currentUser.email || auth.currentUser.uid)) || 'admin';
+    try {
+        await db.collection('settings').doc('monthly_admin_report').set({
+            enabled,
+            dayOfMonth,
+            sendHour,
+            recipientPubIds,
+            customEmails: parsedCustom.valid,
+            updatedAt: nowIso,
+            updatedBy
+        }, { merge: true });
+
+        const prevMeta = monthlyAdminReportConfigCache || {};
+        monthlyAdminReportDbExists = true;
+        monthlyAdminReportConfigLoaded = true;
+        monthlyAdminReportConfigCache = normalizeMonthlyAdminReportConfig({
+            ...prevMeta,
+            enabled,
+            dayOfMonth,
+            sendHour,
+            recipientPubIds,
+            customEmails: parsedCustom.valid,
+            updatedAt: nowIso
+        });
+
+        updateMonthlyAdminReportBadge();
+        if (document.getElementById('monthly-report-config-notif-body')) {
+            renderMonthlyAdminReportConfigUI('notif');
+        }
+        if (document.getElementById('monthly-report-config-modal-body')) {
+            renderMonthlyAdminReportConfigUI('modal');
+        }
+        showToast('Configuración de Informe Mensual (Admin) guardada.');
+    } catch (err) {
+        console.error('Error saving settings/monthly_admin_report:', err);
+        showToast('Error al guardar configuración: ' + err.message, 'error');
+    } finally {
+        const freshBtn = document.getElementById(`btn-mar-${scope}-save`);
+        if (freshBtn) freshBtn.disabled = false;
+    }
+}
+
+async function sendTestMonthlyAdminReportEmail(scope = 'notif') {
+    let targetEmail = '';
+    if (auth && auth.currentUser && auth.currentUser.email && !auth.currentUser.email.endsWith('@ppam.app')) {
+        targetEmail = auth.currentUser.email.trim();
+    }
+    if (!targetEmail && typeof currentUserPublisherId !== 'undefined' && currentUserPublisherId) {
+        const pub = allPublishers.find(p => p.id === currentUserPublisherId);
+        if (pub && isValidMonthlyReportEmail(pub.notificationEmail)) {
+            targetEmail = pub.notificationEmail.trim();
+        }
+    }
+    if (!targetEmail) {
+        const entered = window.prompt('Ingresa el correo electrónico donde deseas recibir la prueba del Informe Mensual (Admin):', '');
+        if (!entered) return;
+        if (!isValidMonthlyReportEmail(entered)) {
+            showToast('Por favor ingresa un correo electrónico válido.', 'error');
+            return;
+        }
+        targetEmail = entered.trim();
+    }
+
+    const monthKey = (scope === 'modal' && getSelectedHighlightsMonth())
+        ? getSelectedHighlightsMonth()
+        : getPreviousMonthKeyFromCurrentAsuncion();
+    const monthLabel = formatMonthYearSpanish(monthKey);
+
+    const confirmed = await showConfirm(
+        `¿Enviar un correo de prueba del Informe Mensual (Admin) de "${monthLabel}" a ${targetEmail}?`,
+        'Enviar Correo de Prueba',
+        '#5d7aa9'
+    );
+    if (!confirmed) return;
+
+    if (typeof firebase.functions !== 'function') {
+        showToast('Cloud Functions no está disponible en este entorno.', 'error');
+        return;
+    }
+
+    const btn = document.getElementById(`btn-mar-${scope}-test`);
+    const origText = btn ? btn.textContent : '';
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Enviando prueba...';
+    }
+
+    try {
+        const fn = firebase.functions().httpsCallable('sendTestMonthlyAdminReport');
+        const res = await fn({ monthKey, targetEmail });
+        if (res && res.data && res.data.success) {
+            showToast(`¡Correo de prueba de ${monthLabel} enviado a ${targetEmail}!`);
+        } else {
+            showToast('No se pudo completar el envío de prueba.', 'error');
+        }
+    } catch (err) {
+        console.error('Error sending test monthly admin report:', err);
+        showToast('Error al enviar correo de prueba: ' + (err.message || err), 'error');
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = origText;
+        }
+    }
+}
+
+window.openMonthlyAdminReportConfigModal = openMonthlyAdminReportConfigModal;
+window.closeMonthlyAdminReportConfigModal = closeMonthlyAdminReportConfigModal;
+window.saveMonthlyAdminReportConfig = saveMonthlyAdminReportConfig;
+window.sendTestMonthlyAdminReportEmail = sendTestMonthlyAdminReportEmail;
+window.updateMonthlyAdminReportSummary = updateMonthlyAdminReportSummary;
 
 // For Node.js testing
 if (typeof module !== 'undefined' && module.exports) {

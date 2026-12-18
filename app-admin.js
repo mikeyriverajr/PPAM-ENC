@@ -25,17 +25,64 @@ function showToast(message, type = 'success') {
     setTimeout(() => { toast.style.animation = 'fadeOutToast 0.3s forwards'; setTimeout(() => toast.remove(), 300); }, 3000);
 }
 
+function escapeHtmlAdmin(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
 function showConfirm(message, okText = "Aceptar", okColor = "#dc3545") {
     return new Promise((resolve) => {
         const modal = document.getElementById('custom-confirm');
         const msgEl = document.getElementById('confirm-msg');
         const btnCancel = document.getElementById('btn-confirm-cancel');
         const btnOk = document.getElementById('btn-confirm-ok');
+        const btnAlt = document.getElementById('btn-confirm-alt');
         msgEl.innerText = message; btnOk.innerText = okText; btnOk.style.background = okColor;
+        if (btnAlt) { btnAlt.style.display = 'none'; btnAlt.onclick = null; }
         modal.style.display = 'flex';
-        const cleanup = () => { modal.style.display = 'none'; btnCancel.onclick = null; btnOk.onclick = null; };
+        const cleanup = () => {
+            modal.style.display = 'none';
+            btnCancel.onclick = null;
+            btnOk.onclick = null;
+            if (btnAlt) { btnAlt.style.display = 'none'; btnAlt.onclick = null; }
+        };
         btnCancel.onclick = () => { cleanup(); resolve(false); };
         btnOk.onclick = () => { cleanup(); resolve(true); };
+    });
+}
+
+function showConfirmChoice(message, primaryText = "Aceptar", primaryColor = "#d97706", altText = "", altColor = "#28a745") {
+    return new Promise((resolve) => {
+        const modal = document.getElementById('custom-confirm');
+        const msgEl = document.getElementById('confirm-msg');
+        const btnCancel = document.getElementById('btn-confirm-cancel');
+        const btnOk = document.getElementById('btn-confirm-ok');
+        const btnAlt = document.getElementById('btn-confirm-alt');
+        msgEl.innerText = message;
+        btnOk.innerText = primaryText;
+        btnOk.style.background = primaryColor;
+        if (btnAlt && altText) {
+            btnAlt.innerText = altText;
+            btnAlt.style.background = altColor;
+            btnAlt.style.display = 'inline-block';
+        } else if (btnAlt) {
+            btnAlt.style.display = 'none';
+        }
+        modal.style.display = 'flex';
+        const cleanup = () => {
+            modal.style.display = 'none';
+            btnCancel.onclick = null;
+            btnOk.onclick = null;
+            if (btnAlt) { btnAlt.style.display = 'none'; btnAlt.onclick = null; }
+        };
+        btnCancel.onclick = () => { cleanup(); resolve('cancel'); };
+        btnOk.onclick = () => { cleanup(); resolve('primary'); };
+        if (btnAlt) btnAlt.onclick = () => { cleanup(); resolve('alt'); };
     });
 }
 
@@ -114,6 +161,7 @@ function cleanupAdminStateOnLogout() {
   }
   draftSchedule = [];
   allPublishers = [];
+  adminAllShiftsCache = [];
   draftLocMapCache = {};
   allActiveLocationsCache = [];
   currentLinkedUserDocId = null;
@@ -414,21 +462,150 @@ function normalizeAdminPublisherData(rawPub) {
   return pub;
 }
 
+let adminAllShiftsCache = [];
+
+function isAdminShiftFinished(shift) {
+  const dateStr = shift && (shift.date || shift.dateString || '');
+  if (!dateStr) return false;
+  const now = new Date();
+  const todayStr = formatDate(now);
+  if (dateStr < todayStr) return true;
+  if (dateStr > todayStr) return false;
+  const matches = String(shift.time || '').match(/(\d{1,2}):(\d{2})/g);
+  if (!matches || matches.length < 2) return false;
+  const endParts = matches[matches.length - 1].split(':');
+  const endMins = parseInt(endParts[0], 10) * 60 + parseInt(endParts[1], 10);
+  const nowMins = now.getHours() * 60 + now.getMinutes();
+  return nowMins >= endMins;
+}
+
+function computeTraineeLifecycle(pub, allShifts, publishersById) {
+  if (!pub || !pub.id || !Array.isArray(allShifts)) {
+    return { stage: 'unscheduled', shift: null, trainerId: '', trainerName: '' };
+  }
+  const matching = [];
+  allShifts.forEach(s => {
+    const parts = Array.isArray(s.participants) ? s.participants.filter(id => id && id !== 'Disponible') : [];
+    if (!parts.includes(pub.id)) return;
+    const trainerId = parts.find(pid => pid !== pub.id && publishersById[pid] && publishersById[pid].isTrainer === true);
+    if (!trainerId) return;
+    const trainer = publishersById[trainerId];
+    const trainerName = `${trainer.firstName || ''} ${trainer.lastName || ''}`.trim() || 'Capacitador';
+    matching.push({ shift: s, trainerId, trainerName, finished: isAdminShiftFinished(s) });
+  });
+
+  const finishedMatches = matching.filter(m => m.finished).sort((a, b) => (b.shift.date || '').localeCompare(a.shift.date || ''));
+  if (finishedMatches.length > 0) {
+    const best = finishedMatches[0];
+    return { stage: 'completed', shift: best.shift, trainerId: best.trainerId, trainerName: best.trainerName };
+  }
+  const upcomingMatches = matching.filter(m => !m.finished).sort((a, b) => (a.shift.date || '').localeCompare(b.shift.date || ''));
+  if (upcomingMatches.length > 0) {
+    const next = upcomingMatches[0];
+    return { stage: 'scheduled', shift: next.shift, trainerId: next.trainerId, trainerName: next.trainerName };
+  }
+  return { stage: 'unscheduled', shift: null, trainerId: '', trainerName: '' };
+}
+
+function buildTraineeLifecycleBannerHtml(pub, lifecycle, compact = false) {
+  if (!pub || pub.status !== 'Entrenamiento' || isPublisherInactive(pub)) return '';
+  const safePubId = escapeHtmlAdmin(pub.id || '').replace(/'/g, "\\'");
+  const safeTrainerId = escapeHtmlAdmin(lifecycle.trainerId || '').replace(/'/g, "\\'");
+  const safeTrainerNameJs = escapeHtmlAdmin(lifecycle.trainerName || '').replace(/'/g, "\\'");
+  const safeDateJs = escapeHtmlAdmin((lifecycle.shift && lifecycle.shift.date) || '').replace(/'/g, "\\'");
+  const safeShiftIdJs = escapeHtmlAdmin((lifecycle.shift && lifecycle.shift.id) || '').replace(/'/g, "\\'");
+  const safeTrainerName = escapeHtmlAdmin(lifecycle.trainerName || 'Capacitador');
+  const shiftDateFmt = lifecycle.shift && lifecycle.shift.date ? formatSpanishDate(lifecycle.shift.date) : '';
+
+  if (lifecycle.stage === 'completed') {
+    return `
+      <div style="margin-top:${compact ? '6px' : '0'}; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; background:#e6f4ea; border:1px solid #b7e1c1; color:#155724; padding:${compact ? '5px 9px' : '10px 12px'}; border-radius:8px; font-size:${compact ? '0.8em' : '0.88em'};">
+        <span>🟢 Orientación completada (${escapeHtmlAdmin(shiftDateFmt)} con <strong>${safeTrainerName}</strong>) — Pendiente de aprobación</span>
+        <button type="button" onclick="approveTraineeFromAdmin('${safePubId}', '${safeTrainerId}', '${safeTrainerNameJs}', '${safeDateJs}', '${safeShiftIdJs}', event)" style="background:#28a745; color:#fff; border:none; border-radius:6px; padding:4px 10px; font-size:0.92em; font-weight:700; cursor:pointer; white-space:nowrap;">✅ Aprobar</button>
+      </div>
+    `;
+  }
+  if (lifecycle.stage === 'scheduled') {
+    return `
+      <div style="margin-top:${compact ? '6px' : '0'}; display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; background:#fff8e1; border:1px solid #ffe082; color:#856404; padding:${compact ? '4px 9px' : '8px 12px'}; border-radius:8px; font-size:${compact ? '0.8em' : '0.88em'};">
+        <span>🟡 Orientación programada (${escapeHtmlAdmin(shiftDateFmt)} con <strong>${safeTrainerName}</strong>)</span>
+      </div>
+    `;
+  }
+  return `
+    <div style="margin-top:${compact ? '6px' : '0'}; display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; background:#fff5f5; border:1px solid #f5c6cb; color:#9b1c1c; padding:${compact ? '4px 9px' : '8px 12px'}; border-radius:8px; font-size:${compact ? '0.8em' : '0.88em'};">
+      <span>🔴 Sin turno de orientación programado</span>
+    </div>
+  `;
+}
+
+async function approveTraineeFromAdmin(pubId, trainerId = '', trainerName = '', trainingDate = '', trainingShiftId = '', evt = null) {
+  if (evt && typeof evt.stopPropagation === 'function') evt.stopPropagation();
+  const pub = allPublishers.find(p => p.id === pubId);
+  if (!pub) return;
+  const fullName = `${pub.firstName || ''} ${pub.lastName || ''}`.trim() || 'este publicador';
+  const ok = await showConfirm(
+    `¿Aprobar a ${fullName} para turnos regulares?\n\nPodrá ser incluido en el generador automático y tomar turnos libres.`,
+    "Aprobar Publicador",
+    "#28a745"
+  );
+  if (!ok) return;
+
+  try {
+    await db.collection('publishers').doc(pubId).update({
+      status: 'Aprobado',
+      trainedBy: trainerName || 'Aprobado por Administrador',
+      trainedById: trainerId || '',
+      trainingDate: trainingDate || formatDate(new Date()),
+      trainingShiftId: trainingShiftId || ''
+    });
+    showToast(`✅ ${fullName} aprobado para turnos regulares.`);
+    await loadPublishers();
+    const viewModal = document.getElementById('pub-view-modal');
+    if (viewModal && viewModal.style.display === 'flex' && currentViewId === pubId) {
+      await viewPublisher(pubId);
+    }
+  } catch (err) {
+    console.error("Error approving trainee:", err);
+    showToast("Error al aprobar: " + err.message, "error");
+  }
+}
+
 async function loadPublishers() {
   const listDiv = document.getElementById('publishers-list');
   const partnerSelect = document.getElementById('pub-partner');
   listDiv.innerHTML = '<p style="color:#666; text-align:center;">Cargando directorio...</p>';
   try {
-    const snapshot = await db.collection('publishers').orderBy('firstName').get();
+    const [snapshot, shiftsSnapshot] = await Promise.all([
+      db.collection('publishers').orderBy('firstName').get(),
+      db.collection('shifts').get().catch(() => null)
+    ]);
+    const nextShifts = [];
+    if (shiftsSnapshot) {
+      shiftsSnapshot.forEach(sDoc => {
+        const sd = sDoc.data() || {};
+        sd.id = sDoc.id;
+        nextShifts.push(sd);
+      });
+    }
+    adminAllShiftsCache = nextShifts;
+
     const nextPublishers = [];
+    const publishersById = {};
     const seenPubIds = new Set();
     partnerSelect.innerHTML = '<option value="">Ninguno</option>';
     if (snapshot.empty) { allPublishers = []; listDiv.innerHTML = '<p style="color:#666; text-align:center;">No hay publicadores registrados.</p>'; return; }
-    listDiv.innerHTML = '';
     snapshot.forEach(doc => {
       if (seenPubIds.has(doc.id)) return;
       seenPubIds.add(doc.id);
-      const pub = normalizeAdminPublisherData(doc.data()); pub.id = doc.id; nextPublishers.push(pub);
+      const pub = normalizeAdminPublisherData(doc.data()); pub.id = doc.id;
+      nextPublishers.push(pub);
+      publishersById[pub.id] = pub;
+      partnerSelect.innerHTML += `<option value="${pub.id}">${escapeHtmlAdmin(pub.firstName)} ${escapeHtmlAdmin(pub.lastName || '')}</option>`;
+    });
+
+    listDiv.innerHTML = '';
+    nextPublishers.forEach(pub => {
       const card = document.createElement('div');
       card.className = 'pub-card';
       const inactive = isPublisherInactive(pub);
@@ -441,22 +618,28 @@ async function loadPublishers() {
       
       const avatarHtml = getAdminAvatarHtml(pub, 38);
       const inactiveBadge = inactive ? `<span class="badge-gray" style="background:#e2e8f0; color:#4a5568;">⏸️ Inactivo</span>` : '';
-      const statusBadge = pub.status === 'Entrenamiento' ? `<span class="badge-warning">Entrenamiento</span>` : '';
+      const statusBadge = pub.status === 'Entrenamiento' ? `<span class="badge-warning">🎓 Orientación</span>` : '';
+      const trainerBadge = pub.isTrainer ? `<span class="badge-gray" style="background:#e8f0fe; color:#1a56db; border:1px solid #bfdbfe;">🎓 Capacitador</span>` : '';
       const hardPairBadge = pub.hardPair ? `<span class="badge-red">Pareja Estricta</span>` : '';
       const cancelCount = getPublisherCancelCount(pub);
       const cancelBadge = cancelCount > 0 ? `<span class="badge-red" title="Turnos cancelados">Cancelaciones: ${cancelCount}</span>` : '';
+      const lifecycle = (pub.status === 'Entrenamiento' && !inactive)
+        ? computeTraineeLifecycle(pub, adminAllShiftsCache, publishersById)
+        : null;
+      const lifecycleHtml = lifecycle ? buildTraineeLifecycleBannerHtml(pub, lifecycle, true) : '';
+
       card.innerHTML = `
-        <div style="display:flex; align-items:center; gap:12px;">
+        <div style="display:flex; align-items:center; gap:12px; flex:1; min-width:0;">
           ${avatarHtml}
-          <div>
-            <h4 class="pub-name" style="margin:0 0 4px 0; display:flex; align-items:center; gap:5px; flex-wrap:wrap;">${pub.firstName} ${pub.lastName || ''} ${inactiveBadge} ${statusBadge} ${hardPairBadge} ${cancelBadge}</h4>
-            <p style="margin:0; font-size:0.85em; color:#666;">Turnos al mes: ${pub.maxShifts || '5'} | Compañero: ${pub.partnerName || 'Ninguno'}</p>
+          <div style="min-width:0; flex:1;">
+            <h4 class="pub-name" style="margin:0 0 4px 0; display:flex; align-items:center; gap:5px; flex-wrap:wrap;">${escapeHtmlAdmin(pub.firstName)} ${escapeHtmlAdmin(pub.lastName || '')} ${inactiveBadge} ${statusBadge} ${trainerBadge} ${hardPairBadge} ${cancelBadge}</h4>
+            <p style="margin:0; font-size:0.85em; color:#666;">Turnos al mes: ${pub.maxShifts || '5'} | Compañero: ${escapeHtmlAdmin(pub.partnerName || 'Ninguno')}</p>
+            ${lifecycleHtml}
           </div>
         </div>
         <span class="material-symbols-outlined" style="color:#ccc;">chevron_right</span>
       `;
       listDiv.appendChild(card);
-      partnerSelect.innerHTML += `<option value="${pub.id}">${pub.firstName} ${pub.lastName || ''}</option>`;
     });
     allPublishers = nextPublishers;
     filterPublishers();
@@ -504,13 +687,48 @@ async function viewPublisher(id) {
     currentViewId = id;
     const inactive = isPublisherInactive(pub);
     
-    document.getElementById('view-pub-name').innerHTML = `${getAdminAvatarHtml(pub, 44)} <span>${pub.firstName} ${pub.lastName || ''}</span>`;
+    const trainerTag = pub.isTrainer ? ` <span style="background:#e8f0fe; color:#1a56db; border:1px solid #bfdbfe; padding:2px 8px; border-radius:10px; font-size:0.82em; font-weight:700; margin-left:4px;">🎓 Capacitador</span>` : '';
+    document.getElementById('view-pub-name').innerHTML = `${getAdminAvatarHtml(pub, 44)} <span>${escapeHtmlAdmin(pub.firstName)} ${escapeHtmlAdmin(pub.lastName || '')}</span>`;
     if (inactive) {
-        document.getElementById('view-pub-status').innerHTML = `<span style="color:#4a5568; font-weight:bold;">⏸️ Inactivo (En pausa)</span>${pub.status === 'Entrenamiento' ? ' • <span style="color:#856404;">Entrenamiento</span>' : ''}`;
+        document.getElementById('view-pub-status').innerHTML = `<span style="color:#4a5568; font-weight:bold;">⏸️ Inactivo (En pausa)</span>${pub.status === 'Entrenamiento' ? ' • <span style="color:#856404;">🎓 Orientación</span>' : ''}${trainerTag}`;
     } else if (pub.status === 'Entrenamiento') {
-        document.getElementById('view-pub-status').innerHTML = '<span style="color:#856404; font-weight:bold;">⚠️ Entrenamiento</span>';
+        document.getElementById('view-pub-status').innerHTML = `<span style="color:#856404; font-weight:bold;">🎓 En Orientación</span>${trainerTag}`;
     } else {
-        document.getElementById('view-pub-status').innerHTML = '✅ Aprobado';
+        document.getElementById('view-pub-status').innerHTML = `✅ Aprobado${trainerTag}`;
+    }
+
+    const orientationBox = document.getElementById('view-pub-orientation-box');
+    if (orientationBox) {
+        if (pub.status === 'Entrenamiento') {
+            const pubsMap = {};
+            allPublishers.forEach(p => { if (p && p.id) pubsMap[p.id] = p; });
+            const lifecycle = computeTraineeLifecycle(pub, adminAllShiftsCache, pubsMap);
+            const safePubId = escapeHtmlAdmin(pub.id || '').replace(/'/g, "\\'");
+            const safeTrainerId = escapeHtmlAdmin(lifecycle.trainerId || '').replace(/'/g, "\\'");
+            const safeTrainerNameJs = escapeHtmlAdmin(lifecycle.trainerName || '').replace(/'/g, "\\'");
+            const safeDateJs = escapeHtmlAdmin((lifecycle.shift && lifecycle.shift.date) || '').replace(/'/g, "\\'");
+            const safeShiftIdJs = escapeHtmlAdmin((lifecycle.shift && lifecycle.shift.id) || '').replace(/'/g, "\\'");
+            const statusBanner = buildTraineeLifecycleBannerHtml(pub, lifecycle, false);
+            const approveActionHtml = lifecycle.stage !== 'completed'
+                ? `<button type="button" onclick="approveTraineeFromAdmin('${safePubId}', '${safeTrainerId}', '${safeTrainerNameJs}', '${safeDateJs}', '${safeShiftIdJs}', event)" class="btn-action btn-success" style="padding:7px 12px; font-size:0.84em; margin-top:8px;">✅ Aprobar para turnos regulares</button>`
+                : '';
+            orientationBox.innerHTML = `<div style="display:flex; flex-direction:column; gap:4px;">${statusBanner}${approveActionHtml}</div>`;
+            orientationBox.style.display = 'block';
+        } else if (pub.trainedBy || pub.trainingDate) {
+            const dateTxt = pub.trainingDate ? formatSpanishDate(pub.trainingDate) : 'Fecha registrada';
+            const trainerTxt = pub.trainedBy ? ` con <strong>${escapeHtmlAdmin(pub.trainedBy)}</strong>` : '';
+            const noteTxt = pub.trainingNote ? `<div style="margin-top:4px; font-style:italic; color:#2d5738;">"${escapeHtmlAdmin(pub.trainingNote)}"</div>` : '';
+            orientationBox.innerHTML = `
+                <div style="background:#f0f9f2; border:1px solid #c3e6cb; color:#155724; padding:9px 12px; border-radius:8px; font-size:0.88em;">
+                    <div>🎓 <strong>Orientación completada:</strong> ${escapeHtmlAdmin(dateTxt)}${trainerTxt}</div>
+                    ${noteTxt}
+                </div>
+            `;
+            orientationBox.style.display = 'block';
+        } else {
+            orientationBox.innerHTML = '';
+            orientationBox.style.display = 'none';
+        }
     }
 
     const btnToggleInactive = document.getElementById('btn-view-toggle-inactive');
@@ -2022,18 +2240,28 @@ function renderPreviewTable() {
   draftSchedule.forEach((shift, index) => {
     let namesHtml = '';
     let hasManager = false;
+    let hasTrainee = false;
+    let hasTrainer = false;
     
     shift.assigned.forEach(p => {
-        const warn = p.status === 'Entrenamiento' ? `<span class="material-symbols-outlined" style="font-size:14px; color:#ffc107; vertical-align:-2px;" title="En Entrenamiento">warning</span>` : '';
-        const mgrBadge = p.isShiftManager ? `<span class="material-symbols-outlined" style="font-size:14px; color:#dc3545; vertical-align:-2px;" title="Encargado Físico">local_police</span>` : '';
-        namesHtml += `${p.firstName} ${p.lastName} ${warn}${mgrBadge}, `;
+        const warn = p.status === 'Entrenamiento' ? `<span style="background:#fff3cd; color:#856404; border:1px solid #ffeeba; font-size:0.75em; padding:1px 5px; border-radius:8px; font-weight:600; margin-left:3px;" title="En Orientación">🎓 Orientación</span>` : '';
+        const trainerIcon = p.isTrainer ? `<span style="background:#e8f0fe; color:#1a56db; border:1px solid #bfdbfe; font-size:0.75em; padding:1px 5px; border-radius:8px; font-weight:600; margin-left:3px;" title="Capacitador">🎓 Capacitador</span>` : '';
+        const mgrBadge = p.isShiftManager ? `<span class="material-symbols-outlined" style="font-size:14px; color:#dc3545; vertical-align:-2px; margin-left:2px;" title="Encargado Físico">local_police</span>` : '';
+        namesHtml += `${escapeHtmlAdmin(p.firstName)} ${escapeHtmlAdmin(p.lastName || '')}${warn}${trainerIcon}${mgrBadge}, `;
         if (p.isShiftManager) hasManager = true;
+        if (p.status === 'Entrenamiento') hasTrainee = true;
+        if (p.isTrainer) hasTrainer = true;
     });
     namesHtml = namesHtml.slice(0, -2); 
     
     let warningHtml = '';
     if (shift.requiresManager && !hasManager && shift.assigned.length > 0) {
-        warningHtml = `<div style="background:#fff3cd; color:#856404; font-size:0.8em; padding:4px 8px; border-radius:4px; margin-top:5px; border:1px solid #ffeeba; display:inline-block;"><span class="material-symbols-outlined" style="font-size:12px; vertical-align:-2px;">error</span> Falta Encargado</div>`;
+        warningHtml += `<div style="background:#fff3cd; color:#856404; font-size:0.8em; padding:4px 8px; border-radius:4px; margin-top:5px; border:1px solid #ffeeba; display:inline-block; margin-right:5px;"><span class="material-symbols-outlined" style="font-size:12px; vertical-align:-2px;">error</span> Falta Encargado</div>`;
+    }
+    if (hasTrainee && !hasTrainer) {
+        warningHtml += `<div style="background:#fff5f5; color:#9b1c1c; font-size:0.8em; padding:4px 8px; border-radius:4px; margin-top:5px; border:1px solid #f5c6cb; display:inline-block; margin-right:5px;">⚠️ Falta Capacitador para orientación</div>`;
+    } else if (hasTrainee && hasTrainer) {
+        warningHtml += `<div style="background:#e8f0fe; color:#1a56db; font-size:0.8em; padding:3px 8px; border-radius:4px; margin-top:5px; border:1px solid #bfdbfe; display:inline-block;">🎓 Turno de Orientación</div>`;
     }
 
     const row = document.createElement('tr');
@@ -2072,20 +2300,25 @@ function openShiftEditModal(shiftIndex) {
   document.getElementById('shift-modal-title').innerText = `${formatSpanishDate(shift.dateString)} | ${shift.time}`;
   document.getElementById('shift-modal-count').innerText = `${shift.assigned.length}/${shift.capacity}`;
   
+  const hasTrainee = shift.assigned.some(p => p.status === 'Entrenamiento');
+  const hasTrainer = shift.assigned.some(p => p.isTrainer === true);
   const assignedContainer = document.getElementById('shift-modal-assigned');
   assignedContainer.innerHTML = '';
+  if (hasTrainee && !hasTrainer) {
+    assignedContainer.innerHTML += `<div style="background:#fff3cd; color:#856404; border:1px solid #ffeeba; padding:8px 12px; border-radius:8px; font-size:0.86em; font-weight:600; margin-bottom:6px;">⚠️ Este turno tiene un publicador en orientación pero aún no tiene un Capacitador asignado.</div>`;
+  }
   shift.assigned.forEach(pub => {
-    const warn = pub.status === 'Entrenamiento' ? `<span class="badge-warning">Entrenamiento</span>` : '';
-    assignedContainer.innerHTML += `<div style="display:flex; justify-content:space-between; align-items:center; background:#f9f9f9; padding:12px; border-radius:8px; border:1px solid #eee;"><span>${pub.firstName} ${pub.lastName || ''} ${warn}</span><button type="button" onclick="manualRemove(${shiftIndex}, '${pub.id}')" class="btn-action btn-danger" style="padding:6px 12px;">Quitar</button></div>`;
+    const warn = pub.status === 'Entrenamiento' ? `<span class="badge-warning">🎓 Orientación</span>` : '';
+    const trainerBadge = pub.isTrainer ? `<span class="badge-gray" style="background:#e8f0fe; color:#1a56db; border:1px solid #bfdbfe;">🎓 Capacitador</span>` : '';
+    assignedContainer.innerHTML += `<div style="display:flex; justify-content:space-between; align-items:center; background:#f9f9f9; padding:12px; border-radius:8px; border:1px solid #eee;"><span>${escapeHtmlAdmin(pub.firstName)} ${escapeHtmlAdmin(pub.lastName || '')} ${warn} ${trainerBadge}</span><button type="button" onclick="manualRemove(${shiftIndex}, '${pub.id}')" class="btn-action btn-danger" style="padding:6px 12px;">Quitar</button></div>`;
   });
   
   const select = document.getElementById('shift-add-select');
   let optionsHtml = `<option value="">Seleccionar publicador...</option>`;
   let availableHtml = `<optgroup label="✅ Disponibles (Aprobados)">`; 
-  let traineeHtml = `<optgroup label="⚠️ En Entrenamiento (Asignar Manualmente)">`; 
+  let traineeHtml = `<optgroup label="🎓 En Orientación (Asignar Manualmente)">`; 
   let unavailableHtml = `<optgroup label="❌ No Disponibles / Ausentes">`;
   
-  const daysMap = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo']; // JS getDay is 0=Sun, we need to map to string
   const shiftDateObj = new Date(shift.dateString + 'T00:00:00');
   const dayName = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'][shiftDateObj.getDay()];
   const availKey = `${shift.locationId}_${dayName}_${(shift.time || '').split('-')[0].trim()}`;
@@ -2098,7 +2331,12 @@ function openShiftEditModal(shiftIndex) {
       seenIds.add(p.id);
       return true;
     })
-    .sort((a,b) => (a.firstName || '').localeCompare(b.firstName || ''));
+    .sort((a,b) => {
+      if (hasTrainee && !hasTrainer && Boolean(a.isTrainer) !== Boolean(b.isTrainer)) {
+        return a.isTrainer ? -1 : 1;
+      }
+      return (a.firstName || '').localeCompare(b.firstName || '');
+    });
 
   sortedPubs.forEach(pub => {
     if(shift.assigned.find(p => p.id === pub.id)) return;
@@ -2111,17 +2349,18 @@ function openShiftEditModal(shiftIndex) {
     const max = pub.maxShifts || 5;
     const countLabel = `(${count}/${max}t)`;
     const fullName = `${pub.firstName || ''} ${pub.lastName || ''}`.trim();
+    const trainerTag = pub.isTrainer ? ' • 🎓 Capacitador' : '';
 
     if (isPublisherInactive(pub)) {
-        unavailableHtml += `<option value="${pub.id}">⏸️ ${fullName} ${countLabel} (Inactivo)</option>`;
+        unavailableHtml += `<option value="${pub.id}">⏸️ ${escapeHtmlAdmin(fullName)} ${countLabel}${trainerTag} (Inactivo)</option>`;
     } else if (isAway) {
-        unavailableHtml += `<option value="${pub.id}">✈️ ${fullName} ${countLabel} (Vacaciones)</option>`;
+        unavailableHtml += `<option value="${pub.id}">✈️ ${escapeHtmlAdmin(fullName)} ${countLabel}${trainerTag} (Vacaciones)</option>`;
     } else if (pub.status === 'Entrenamiento') {
-        traineeHtml += `<option value="${pub.id}">⚠️ ${fullName} ${countLabel}</option>`;
+        traineeHtml += `<option value="${pub.id}">🎓 ${escapeHtmlAdmin(fullName)} ${countLabel}</option>`;
     } else if(isAvailableInProfile) { 
-        availableHtml += `<option value="${pub.id}">✅ ${fullName} ${countLabel}</option>`; 
+        availableHtml += `<option value="${pub.id}">✅ ${escapeHtmlAdmin(fullName)} ${countLabel}${trainerTag}</option>`; 
     } else { 
-        unavailableHtml += `<option value="${pub.id}">❌ ${fullName} ${countLabel}</option>`;
+        unavailableHtml += `<option value="${pub.id}">❌ ${escapeHtmlAdmin(fullName)} ${countLabel}${trainerTag}</option>`;
     }
   });
   select.innerHTML = optionsHtml + availableHtml + `</optgroup>` + traineeHtml + `</optgroup>` + unavailableHtml + `</optgroup>`;
@@ -2134,6 +2373,7 @@ async function manualAdd(shiftIndex) {
   const pubId = document.getElementById('shift-add-select').value;
   if(!pubId) return;
   let shift = draftSchedule[shiftIndex]; let pub = allPublishers.find(p => p.id === pubId);
+  if (!pub) return;
   
   if(shift.assigned.length >= shift.capacity) { 
       const force = await showConfirm("⚠️ El turno ya alcanzó su capacidad máxima. ¿Forzar adición?", "Forzar");
@@ -2141,9 +2381,12 @@ async function manualAdd(shiftIndex) {
   }
   
   let trackers = recalculateTrackers(); let warnings = [];
+  const existingTrainer = shift.assigned.find(p => p.isTrainer === true);
   
   if (isPublisherInactive(pub)) warnings.push("⏸️ Está marcado como INACTIVO (En pausa de asignaciones).");
-  if (pub.status === 'Entrenamiento') warnings.push("Está En Entrenamiento. Asegúrate de asignarlo con un capacitador.");
+  if (pub.status === 'Entrenamiento' && !existingTrainer) {
+      warnings.push("⚠️ Está en Orientación y este turno aún no tiene un Capacitador asignado.");
+  }
   if (pub.absences && pub.absences.some(abs => shift.dateString >= abs.start && shift.dateString <= abs.end)) warnings.push("✈️ Está marcado como AUSENTE (Vacaciones) en esta fecha.");
 
   let limit = pub.maxShifts ? parseInt(pub.maxShifts) : 5;
@@ -2152,13 +2395,42 @@ async function manualAdd(shiftIndex) {
   
   let shiftDate = new Date(shift.dateObj); let prevDate = new Date(shiftDate); prevDate.setDate(prevDate.getDate() - 1); let nextDate = new Date(shiftDate); nextDate.setDate(nextDate.getDate() + 1);
   if (trackers.dates[pub.id] && (trackers.dates[pub.id].has(formatDate(prevDate)) || trackers.dates[pub.id].has(formatDate(nextDate)))) { warnings.push("Trabajará día consecutivo."); }
+
+  const partnerMissing = Boolean(pub.hardPair && pub.partner && !shift.assigned.some(p => p.id === pub.partner));
+  const partnerPub = partnerMissing ? allPublishers.find(p => p.id === pub.partner) : null;
+  if (partnerPub) {
+      warnings.push(`💑 Tiene Pareja Estricta con ${partnerPub.firstName} ${partnerPub.lastName || ''}, quien aún no está en este turno.`);
+  }
   
+  if (warnings.length > 0 && partnerPub) {
+      const capNote = (shift.assigned.length + 2 > shift.capacity)
+          ? `\n(Nota: agregar a ambos superará la capacidad de ${shift.capacity} lugares)`
+          : '';
+      const choice = await showConfirmChoice(
+          `⚠️ ADVERTENCIA:\n` + warnings.map(w => "• " + w).join("\n") + capNote + `\n\n¿Qué deseas hacer?`,
+          `Solo agregar a ${pub.firstName}`,
+          "#d97706",
+          `💑 Agregar a ambos (+ ${partnerPub.firstName})`,
+          "#28a745"
+      );
+      if (choice === 'cancel') return;
+      shift.assigned.push(pub);
+      if (choice === 'alt') {
+          shift.assigned.push(partnerPub);
+      }
+      updateDraftShiftDb(shift);
+      return;
+  }
+
   if(warnings.length > 0) { 
       const forceWarn = await showConfirm(`⚠️ ADVERTENCIA:\n` + warnings.map(w=>"- "+w).join("\n") + "\n\n¿Asignar de todos modos?", "Asignar");
       if(!forceWarn) return; 
   }
   
   shift.assigned.push(pub);
+  if (pub.status === 'Entrenamiento' && existingTrainer) {
+      showToast(`🎓 Orientación asignada junto a ${existingTrainer.firstName}.`, "info");
+  }
   updateDraftShiftDb(shift);
 }
 

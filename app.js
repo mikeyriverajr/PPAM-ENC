@@ -146,7 +146,10 @@ function buildPublisherCacheEntry(pubId, rawPub) {
         partner: norm.partner || '',
         partnerName: norm.partnerName || '',
         hardPair: norm.hardPair === true,
-        maxShifts: norm.maxShifts ? parseInt(norm.maxShifts, 10) || 5 : 5
+        maxShifts: norm.maxShifts ? parseInt(norm.maxShifts, 10) || 5 : 5,
+        trainedBy: norm.trainedBy || '',
+        trainingDate: norm.trainingDate || '',
+        trainingNote: norm.trainingNote || ''
     };
 }
 
@@ -252,11 +255,48 @@ function showConfirm(message, okText = "Aceptar", okColor = "#dc3545") {
         const msgEl = document.getElementById('confirm-msg');
         const btnCancel = document.getElementById('btn-confirm-cancel');
         const btnOk = document.getElementById('btn-confirm-ok');
+        const btnAlt = document.getElementById('btn-confirm-alt');
         msgEl.innerText = message; btnOk.innerText = okText; btnOk.style.background = okColor;
+        if (btnAlt) { btnAlt.style.display = 'none'; btnAlt.onclick = null; }
         modal.style.display = 'flex';
-        const cleanup = () => { modal.style.display = 'none'; btnCancel.onclick = null; btnOk.onclick = null; };
+        const cleanup = () => {
+            modal.style.display = 'none';
+            btnCancel.onclick = null;
+            btnOk.onclick = null;
+            if (btnAlt) { btnAlt.style.display = 'none'; btnAlt.onclick = null; }
+        };
         btnCancel.onclick = () => { cleanup(); resolve(false); };
         btnOk.onclick = () => { cleanup(); resolve(true); };
+    });
+}
+
+function showConfirmChoice(message, primaryText = "Aceptar", primaryColor = "#d97706", altText = "", altColor = "#28a745") {
+    return new Promise((resolve) => {
+        const modal = document.getElementById('custom-confirm');
+        const msgEl = document.getElementById('confirm-msg');
+        const btnCancel = document.getElementById('btn-confirm-cancel');
+        const btnOk = document.getElementById('btn-confirm-ok');
+        const btnAlt = document.getElementById('btn-confirm-alt');
+        msgEl.innerText = message;
+        btnOk.innerText = primaryText;
+        btnOk.style.background = primaryColor;
+        if (btnAlt && altText) {
+            btnAlt.innerText = altText;
+            btnAlt.style.background = altColor;
+            btnAlt.style.display = 'inline-block';
+        } else if (btnAlt) {
+            btnAlt.style.display = 'none';
+        }
+        modal.style.display = 'flex';
+        const cleanup = () => {
+            modal.style.display = 'none';
+            btnCancel.onclick = null;
+            btnOk.onclick = null;
+            if (btnAlt) { btnAlt.style.display = 'none'; btnAlt.onclick = null; }
+        };
+        btnCancel.onclick = () => { cleanup(); resolve('cancel'); };
+        btnOk.onclick = () => { cleanup(); resolve('primary'); };
+        if (btnAlt) btnAlt.onclick = () => { cleanup(); resolve('alt'); };
     });
 }
 
@@ -908,12 +948,27 @@ function renderAllShifts(shifts) {
   if(shifts.length === 0) { container.innerHTML = '<p style="text-align:center; color:#666;">No hay turnos programados.</p>'; return; }
   shifts.forEach(shift => {
     const realParticipants = (shift.participants || []).filter(id => id && id !== 'Disponible');
-    const participantNames = realParticipants.map(id => escapeHtml(publisherCache[id]?.name || 'Desconocido'));
+    const hasTrainee = realParticipants.some(id => publisherCache[id]?.status === 'Entrenamiento');
+    const hasTrainer = realParticipants.some(id => publisherCache[id]?.isTrainer === true);
+    const participantNames = realParticipants.map(id => {
+      const p = publisherCache[id];
+      const safeName = escapeHtml(p?.name || 'Desconocido');
+      if (p?.status === 'Entrenamiento') {
+        return `${safeName} <span style="background:#fff3cd; color:#856404; border:1px solid #ffeeba; font-size:0.78em; padding:1px 6px; border-radius:10px; font-weight:600; margin-left:3px; white-space:nowrap;">🎓 Orientación</span>`;
+      }
+      if (p?.isTrainer && (hasTrainee || isCurrentUserAdmin)) {
+        return `${safeName} <span style="background:#e8f0fe; color:#1a56db; border:1px solid #bfdbfe; font-size:0.78em; padding:1px 6px; border-radius:10px; font-weight:600; margin-left:3px; white-space:nowrap;">🎓 Capacitador</span>`;
+      }
+      return safeName;
+    });
     const capacity = shift.capacity || 2;
     const freeCount = Math.max(0, capacity - realParticipants.length);
     const participantsDisplay = participantNames.length > 0
       ? participantNames.join(', ') + (freeCount > 0 ? ` <span style="color:#28a745; font-weight:600; font-size:0.88em;">(${freeCount} libre${freeCount > 1 ? 's' : ''})</span>` : '')
       : `<span style="color:#888; font-style:italic;">Vacío (${capacity} lugares libres)</span>`;
+    const traineeWarningHtml = (isCurrentUserAdmin && hasTrainee && !hasTrainer)
+      ? `<div style="margin-top:6px; background:#fff5f5; color:#9b1c1c; border:1px solid #f5c6cb; padding:4px 9px; border-radius:6px; font-size:0.82em; font-weight:600; display:inline-block;">⚠️ Turno con orientación sin Capacitador</div>`
+      : '';
     const contactHtml = getShiftContactHtml(shift);
     const safeLoc = escapeHtml(shift.location);
     const safeTime = escapeHtml(shift.time);
@@ -939,6 +994,7 @@ function renderAllShifts(shifts) {
           <button onclick="openLocationInfoModal('${safeLocIdJs}', '${safeLocJs}')" style="background:none; border:none; color:#5d7aa9; font-size:0.9em; font-weight:bold; cursor:pointer; display:flex; align-items:center; gap:3px;"><span class="material-symbols-outlined" style="font-size:1.1em;">info</span> Info</button>
       </p>
       <p class="shift-card-detail"><span class="material-symbols-outlined" style="font-size: 1.2em; color: #6c757d;">group</span> <span>${participantsDisplay}</span></p>
+      ${traineeWarningHtml}
       ${contactHtml}
       ${adminEditHtml}
     `;
@@ -1032,7 +1088,9 @@ function closePhotoPreviewModal() {
 }
 
 function getPartnerRowsHtmlForMisTurnos(shift) {
-  const partnerIds = (shift.participants || []).filter(id => id && id !== "Disponible" && id !== currentUserPublisherId);
+  const realParticipants = (shift.participants || []).filter(id => id && id !== "Disponible");
+  const isOrientationShift = realParticipants.some(id => publisherCache[id]?.status === 'Entrenamiento') || currentPubData?.status === 'Entrenamiento';
+  const partnerIds = realParticipants.filter(id => id !== currentUserPublisherId);
   if (partnerIds.length === 0) {
     return `<div style="display:flex; align-items:center; gap:8px; margin:8px 0; color:#666; font-size:0.95em;">
       <span class="material-symbols-outlined" style="font-size:1.2em; color:#6c757d;">person</span>
@@ -1044,6 +1102,15 @@ function getPartnerRowsHtmlForMisTurnos(shift) {
     const p = publisherCache[pid] || { name: 'Desconocido', phone: '', photoUrl: '' };
     const avatarHtml = getAvatarHtml(pid, 36);
     const cleanPhone = formatWhatsAppPhone(p.phone);
+    let roleLabel = 'Compañero(a)';
+    let roleColor = '#6c757d';
+    if (p.isTrainer && isOrientationShift) {
+      roleLabel = '🎓 Capacitador(a)';
+      roleColor = '#1a56db';
+    } else if (p.status === 'Entrenamiento') {
+      roleLabel = '🎓 Recibiendo Orientación';
+      roleColor = '#856404';
+    }
     let waBtnHtml = '';
     if (cleanPhone) {
       const msg = encodeURIComponent(`¡Hola ${p.name}! Te escribo por nuestro turno de PPAM en ${shift.location} el ${formatSpanishDate(shift.date)} (${shift.time}).`);
@@ -1058,7 +1125,7 @@ function getPartnerRowsHtmlForMisTurnos(shift) {
       <div style="display:flex; align-items:center; gap:10px; background:#f8fafd; border:1px solid #e6edf5; padding:7px 10px; border-radius:10px;">
         ${avatarHtml}
         <div style="display:flex; flex-direction:column; min-width:0;">
-          <span style="font-size:0.75em; color:#6c757d; text-transform:uppercase; letter-spacing:0.3px; font-weight:600;">Compañero(a)</span>
+          <span style="font-size:0.75em; color:${roleColor}; text-transform:uppercase; letter-spacing:0.3px; font-weight:700;">${roleLabel}</span>
           <strong style="color:#2d3748; font-size:0.95em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(p.name)}</strong>
         </div>
         ${waBtnHtml}
@@ -1493,7 +1560,13 @@ async function loadMyShifts() {
         const safeTimeJs = escapeJsSingleQuoted(shift.time || '');
         const shiftCard = document.createElement('div');
         shiftCard.className = 'shift-card mine';
+        const realShiftParts = (shift.participants || []).filter(id => id && id !== 'Disponible');
+        const isOrientationCard = realShiftParts.some(id => publisherCache[id]?.status === 'Entrenamiento') || currentPubData?.status === 'Entrenamiento';
+        const orientationPillHtml = isOrientationCard
+          ? `<div style="margin-bottom:8px;"><span style="display:inline-flex; align-items:center; gap:4px; background:#e8f0fe; color:#1a56db; border:1px solid #bfdbfe; padding:3px 10px; border-radius:12px; font-size:0.8em; font-weight:700;">🎓 Turno de Orientación</span></div>`
+          : '';
         shiftCard.innerHTML = `
+          ${orientationPillHtml}
           <div class="shift-card-header" style="flex-wrap:wrap; gap:6px;">
             <h4 class="shift-card-title" style="color:#2c5282;"><span class="material-symbols-outlined" style="font-size: 1.1em; vertical-align: -3px; margin-right: 5px;">event</span>${formatSpanishDate(shift.date)}</h4>
             <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
@@ -1525,8 +1598,26 @@ async function loadMyShifts() {
       });
     } else {
       const noUpcoming = document.createElement('div');
-      noUpcoming.style.cssText = 'text-align:center; padding: 25px 10px; background: white; border-radius: 10px; border: 1px dashed #ccc; margin-bottom: 20px;';
-      noUpcoming.innerHTML = '<p style="color:#666; margin:0;">No tienes próximos turnos asignados.</p>';
+      if (currentPubData && currentPubData.status === 'Entrenamiento') {
+        noUpcoming.style.cssText = 'padding: 20px; background: #f4f7fb; border-radius: 12px; border: 1px solid #cdddf7; margin-bottom: 20px; text-align: left;';
+        noUpcoming.innerHTML = `
+          <div style="display:flex; align-items:flex-start; gap:12px;">
+            <span style="font-size:28px; line-height:1;">🎓</span>
+            <div>
+              <h4 style="margin:0 0 6px 0; color:#2c5282; font-size:1.05em;">¡Bienvenido(a) a tu etapa de Orientación!</h4>
+              <p style="margin:0 0 12px 0; color:#4a5568; font-size:0.92em; line-height:1.45;">
+                Un administrador coordinará y te asignará tu primer turno de orientación junto con un <strong>Capacitador</strong>. Cuando completes ese turno y seas aprobado(a), podrás recibir turnos regulares y tomar turnos libres.
+              </p>
+              <a href="empezar.html" class="btn-action" style="display:inline-flex; align-items:center; gap:6px; background:#5d7aa9; color:white; text-decoration:none; padding:8px 14px; font-size:0.88em; border-radius:8px;">
+                <span class="material-symbols-outlined" style="font-size:18px;">play_circle</span> Ver Tutoriales de Inicio
+              </a>
+            </div>
+          </div>
+        `;
+      } else {
+        noUpcoming.style.cssText = 'text-align:center; padding: 25px 10px; background: white; border-radius: 10px; border: 1px dashed #ccc; margin-bottom: 20px;';
+        noUpcoming.innerHTML = '<p style="color:#666; margin:0;">No tienes próximos turnos asignados.</p>';
+      }
       container.appendChild(noUpcoming);
     }
 
@@ -1735,6 +1826,11 @@ function selectReportStatus(status) {
     if (noteEl) noteEl.style.display = 'none';
     if (commentsLabel) commentsLabel.innerText = 'Comentarios o experiencias positivas (Opcional)';
   }
+  const orientationSec = document.getElementById('report-orientation-section');
+  if (orientationSec) {
+    const hasCards = orientationSec.dataset.hasTrainees === 'true';
+    orientationSec.style.display = (hasCards && currentReportStatus !== 'cancelled') ? 'block' : 'none';
+  }
 }
 
 function openShiftReportModal(shiftId) {
@@ -1754,6 +1850,55 @@ function openShiftReportModal(shiftId) {
   `;
 
   const existingReport = getMyReportForShift(shift);
+  const existingApprovals = (existingReport && existingReport.orientationApprovals) || {};
+  const orientationSec = document.getElementById('report-orientation-section');
+  if (orientationSec) {
+    const canApproveOrientation = Boolean((currentPubData && currentPubData.isTrainer === true) || isCurrentUserAdmin);
+    const otherIds = (shift.participants || []).filter(id => id && id !== 'Disponible' && id !== currentUserPublisherId);
+    const traineeIds = canApproveOrientation
+      ? otherIds.filter(id => publisherCache[id]?.status === 'Entrenamiento' || Boolean(existingApprovals[id]))
+      : [];
+    if (traineeIds.length > 0) {
+      orientationSec.dataset.hasTrainees = 'true';
+      orientationSec.innerHTML = `
+        <div style="background:#f0f7ff; border:1px solid #bfdbfe; border-radius:10px; padding:12px 14px;">
+          <div style="font-weight:700; color:#1a56db; font-size:0.93em; margin-bottom:8px; display:flex; align-items:center; gap:6px;">
+            <span>🎓 Evaluación de Orientación (Capacitador)</span>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:10px;">
+            ${traineeIds.map(tid => {
+              const tPub = publisherCache[tid] || {};
+              const tName = escapeHtml(tPub.name || 'Publicador');
+              const alreadyApproved = tPub.status === 'Aprobado';
+              const prevEntry = existingApprovals[tid] || {};
+              const safeTid = escapeHtml(tid);
+              if (alreadyApproved) {
+                return `
+                  <div style="background:#e6f4ea; border:1px solid #b7e1c1; color:#155724; padding:8px 10px; border-radius:8px; font-size:0.88em; font-weight:600;">
+                    ✅ ${tName} ya fue aprobado(a) para turnos regulares.
+                  </div>
+                `;
+              }
+              return `
+                <div style="background:#fff; border:1px solid #dbeafe; border-radius:8px; padding:10px;">
+                  <label style="display:flex; align-items:flex-start; gap:8px; cursor:pointer; font-size:0.9em; color:#1e3a8a; font-weight:600; margin:0 0 8px 0;">
+                    <input type="checkbox" data-orientation-trainee-id="${safeTid}" ${prevEntry.approved ? 'checked' : ''} style="width:18px; height:18px; margin-top:2px; accent-color:#28a745; cursor:pointer;">
+                    <span>¿<strong>${tName}</strong> completó satisfactoriamente la orientación? (Al guardar, aprobar para turnos regulares)</span>
+                  </label>
+                  <input type="text" data-orientation-note-id="${safeTid}" value="${escapeHtml(prevEntry.note || '')}" placeholder="Nota breve para los administradores (opcional)..." style="width:100%; padding:8px 10px; border:1px solid #cbd5e0; border-radius:6px; font-size:0.86em; box-sizing:border-box;">
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `;
+    } else {
+      orientationSec.dataset.hasTrainees = 'false';
+      orientationSec.innerHTML = '';
+      orientationSec.style.display = 'none';
+    }
+  }
+
   const initialStatus = (existingReport && existingReport.reportStatus) || 'completed';
   selectReportStatus(initialStatus);
   document.getElementById('report-interactions').value = existingReport && existingReport.interactions !== undefined ? existingReport.interactions : 0;
@@ -1781,6 +1926,23 @@ async function saveShiftReport() {
     const others = ((shift && shift.participants) || []).filter(id => id && id !== "Disponible" && id !== currentUserPublisherId).map(id => publisherCache[id]?.name || 'Desconocido');
     const partnerText = others.length > 0 ? others.join(', ') : 'Solo/a';
 
+    const orientationApprovals = {};
+    const traineesToApprove = [];
+    if (currentReportStatus !== 'cancelled') {
+      document.querySelectorAll('#report-orientation-section input[data-orientation-trainee-id]').forEach(cb => {
+        const tid = cb.getAttribute('data-orientation-trainee-id');
+        if (!tid) return;
+        const noteEl = document.querySelector(`#report-orientation-section input[data-orientation-note-id="${tid}"]`);
+        const note = noteEl ? noteEl.value.trim() : '';
+        if (cb.checked) {
+          orientationApprovals[tid] = { approved: true, note, approvedAt: new Date().toISOString() };
+          if (publisherCache[tid]?.status === 'Entrenamiento') {
+            traineesToApprove.push({ id: tid, note });
+          }
+        }
+      });
+    }
+
     const reportPayload = {
       shiftId: shiftId,
       date: shift ? shift.date : '',
@@ -1794,6 +1956,9 @@ async function saveShiftReport() {
       comments: comments,
       updatedAt: new Date().toISOString()
     };
+    if (Object.keys(orientationApprovals).length > 0) {
+      reportPayload.orientationApprovals = orientationApprovals;
+    }
 
     if (shiftId === '__demo_report_shift__' && demoReportShift) {
       demoReportShift.reports[currentUserPublisherId] = reportPayload;
@@ -1824,6 +1989,37 @@ async function saveShiftReport() {
     if (!currentPubData.shiftReports) currentPubData.shiftReports = {};
     currentPubData.shiftReports[shiftId] = reportPayload;
 
+    const approvedNames = [];
+    let approvalPermError = false;
+    const trainerDisplayName = publisherCache[currentUserPublisherId]?.name || `${currentPubData?.firstName || ''} ${currentPubData?.lastName || ''}`.trim() || 'Capacitador';
+    for (const item of traineesToApprove) {
+      try {
+        const approvalUpdate = {
+          status: 'Aprobado',
+          trainedBy: trainerDisplayName,
+          trainedById: currentUserPublisherId,
+          trainingDate: (shift && shift.date) || getTodayString(),
+          trainingShiftId: shiftId,
+          trainingNote: item.note || ''
+        };
+        await db.collection('publishers').doc(item.id).update(approvalUpdate);
+        if (publisherCache[item.id]) {
+          publisherCache[item.id].status = 'Aprobado';
+          publisherCache[item.id].trainedBy = approvalUpdate.trainedBy;
+          publisherCache[item.id].trainingDate = approvalUpdate.trainingDate;
+          publisherCache[item.id].trainingNote = approvalUpdate.trainingNote;
+        }
+        if (typeof allPublishers !== 'undefined' && Array.isArray(allPublishers)) {
+          const ap = allPublishers.find(p => p.id === item.id);
+          if (ap) Object.assign(ap, approvalUpdate);
+        }
+        approvedNames.push(publisherCache[item.id]?.name || 'Publicador');
+      } catch (approveErr) {
+        console.warn("Could not auto-approve trainee via client rules:", approveErr);
+        approvalPermError = true;
+      }
+    }
+
     // Automatically mark any pending report_reminder notification for this shift as read
     try {
       const reminderDocId = `report_reminder_${shiftId}_${currentUserPublisherId}`;
@@ -1831,8 +2027,18 @@ async function saveShiftReport() {
     } catch (e) {}
 
     closeShiftReportModal();
-    showToast("¡Informe de turno guardado! Muchas gracias.");
+    if (approvedNames.length > 0) {
+      showToast(`¡Informe guardado! ${approvedNames.join(', ')} fue aprobado(a) para turnos regulares.`);
+    } else if (approvalPermError) {
+      showToast("Informe guardado. Falta desplegar las reglas de Firestore o aprobación de un administrador para cambiar el estado.", "info");
+    } else {
+      showToast("¡Informe de turno guardado! Muchas gracias.");
+    }
     await loadMyShifts();
+    loadShifts();
+    if (isCurrentUserAdmin && typeof loadPublishers === 'function') {
+      loadPublishers();
+    }
   } catch (err) {
     console.error("Error al guardar informe:", err);
     showToast("Error al guardar el informe: " + err.message, "error");
@@ -1995,7 +2201,7 @@ async function loadAvailableShifts() {
       let actionButton = '';
       if (currentUserPublisherId && !alreadyInShift) {
         actionButton = isTrainee
-          ? `<button disabled class="btn-action" style="flex:1; min-width:140px; background:#e9ecef; color:#888; cursor:not-allowed; border: 1px solid #ddd;">Requiere Aprobación</button>`
+          ? `<button disabled class="btn-action" style="flex:1; min-width:140px; background:#e9ecef; color:#888; cursor:not-allowed; border: 1px solid #ddd;">Requiere Orientación</button>`
           : `<button onclick="claimShift('${safeShiftIdJs}', '${safeDateJs}', '${safeTimeJs}', ${capacity})" class="btn-action btn-success" style="flex:1; min-width:140px;"><span class="material-symbols-outlined" style="font-size:18px;">add</span> Tomar Turno</button>`;
       }
 
@@ -2811,15 +3017,22 @@ function renderQuickLiveShiftModalContent() {
     const participants = (shift.participants || []).filter(id => id && id !== 'Disponible');
 
     const hasAssignedManager = participants.some(id => publisherCache[id]?.isShiftManager === true);
+    const hasTraineeInShift = participants.some(id => publisherCache[id]?.status === 'Entrenamiento');
+    const hasTrainerInShift = participants.some(id => publisherCache[id]?.isTrainer === true);
     const managerWarningHtml = (shift.requiresManager && !hasAssignedManager)
         ? `<div style="margin-top:6px; background:#fff3cd; color:#856404; border:1px solid #ffeeba; padding:5px 10px; border-radius:6px; font-size:0.84em; font-weight:600; display:inline-flex; align-items:center; gap:5px;">
              <span class="material-symbols-outlined" style="font-size:16px;">warning</span> Este punto requiere un Encargado de Turno físico
            </div>`
         : '';
+    const orientationWarningHtml = (hasTraineeInShift && !hasTrainerInShift)
+        ? `<div style="margin-top:6px; background:#fff5f5; color:#9b1c1c; border:1px solid #f5c6cb; padding:5px 10px; border-radius:6px; font-size:0.84em; font-weight:600; display:inline-flex; align-items:center; gap:5px;">
+             <span class="material-symbols-outlined" style="font-size:16px;">school</span> Este turno tiene un publicador en orientación pero aún no tiene un Capacitador
+           </div>`
+        : '';
 
     const subtitleEl = document.getElementById('quick-edit-shift-summary');
     if (subtitleEl) {
-        subtitleEl.innerHTML = `<div><strong>📍 ${shift.location}</strong></div><div>📅 ${formatSpanishDate(shift.date)} • ⏰ ${shift.time}</div>${managerWarningHtml}`;
+        subtitleEl.innerHTML = `<div><strong>📍 ${escapeHtml(shift.location)}</strong></div><div>📅 ${formatSpanishDate(shift.date)} • ⏰ ${escapeHtml(shift.time)}</div>${managerWarningHtml}${orientationWarningHtml}`;
     }
 
     const countEl = document.getElementById('quick-edit-shift-count');
@@ -2839,8 +3052,11 @@ function renderQuickLiveShiftModalContent() {
                 if (pub.isShiftManager) {
                     badges.push('<span style="background:#eef4ff; color:#2c5282; border:1px solid #cdddf7; font-size:0.75em; padding:1px 6px; border-radius:10px; font-weight:600; margin-left:6px;">👮 Encargado</span>');
                 }
+                if (pub.isTrainer) {
+                    badges.push('<span style="background:#e8f0fe; color:#1a56db; border:1px solid #bfdbfe; font-size:0.75em; padding:1px 6px; border-radius:10px; font-weight:600; margin-left:6px;">🎓 Capacitador</span>');
+                }
                 if (pub.status === 'Entrenamiento') {
-                    badges.push('<span style="background:#fff3cd; color:#856404; border:1px solid #ffeeba; font-size:0.75em; padding:1px 6px; border-radius:10px; font-weight:600; margin-left:6px;">⚠️ Entrenamiento</span>');
+                    badges.push('<span style="background:#fff3cd; color:#856404; border:1px solid #ffeeba; font-size:0.75em; padding:1px 6px; border-radius:10px; font-weight:600; margin-left:6px;">🎓 Orientación</span>');
                 }
                 if (pub.hardPair && pub.partner) {
                     const partnerInShift = participants.includes(pub.partner);
@@ -2935,8 +3151,14 @@ function filterQuickLiveShiftPublisherOptions() {
         }
     });
 
-    // Sort Available Approved: preferred partner of assigned first, then fewest monthly shifts, then alphabetical
+    const needsTrainerInShift = assignedList.some(id => publisherCache[id]?.status === 'Entrenamiento') &&
+        !assignedList.some(id => publisherCache[id]?.isTrainer === true);
+
+    // Sort Available Approved: trainers first when orientation needs one, then preferred partner of assigned, then fewest monthly shifts, then alphabetical
     availableApproved.sort((a, b) => {
+        if (needsTrainerInShift && Boolean(a.pub.isTrainer) !== Boolean(b.pub.isTrainer)) {
+            return a.pub.isTrainer ? -1 : 1;
+        }
         if (a.isPreferredOfAssigned !== b.isPreferredOfAssigned) return a.isPreferredOfAssigned ? -1 : 1;
         if (a.sameDay !== b.sameDay) return a.sameDay ? 1 : -1;
         if (a.monthCount !== b.monthCount) return a.monthCount - b.monthCount;
@@ -2961,6 +3183,7 @@ function filterQuickLiveShiftPublisherOptions() {
         const tags = [];
         if (isPreferredOfAssigned) tags.push('💑 Compañero en turno');
         else if (pub.hardPair && pub.partnerName) tags.push(`💑 Pareja estricta: ${pub.partnerName}`);
+        if (pub.isTrainer) tags.push('🎓 Capacitador');
         if (pub.isShiftManager) tags.push('👮 Encargado');
         if (sameDay) tags.push('📅 Ya tiene turno hoy');
         else if (adjacentDay) tags.push('📅 Día consecutivo');
@@ -2972,7 +3195,7 @@ function filterQuickLiveShiftPublisherOptions() {
         if (category === 'trainee') {
             const availTag = isAvailSlot ? 'Disponible en horario' : 'Otro horario';
             const suffix = tags.length > 0 ? ` • ${tags.join(' • ')}` : '';
-            return `<option value="${item.id}">⚠️ ${pub.name} ${shiftCounter} [${availTag}]${suffix}</option>`;
+            return `<option value="${item.id}">🎓 ${pub.name} ${shiftCounter} [${availTag}]${suffix}</option>`;
         }
         // others
         let reason = '❌ Otro horario';
@@ -2989,7 +3212,7 @@ function filterQuickLiveShiftPublisherOptions() {
             `</optgroup>`;
     }
     if (trainees.length > 0) {
-        html += `<optgroup label="⚠️ En Entrenamiento (${trainees.length})">` +
+        html += `<optgroup label="🎓 En Orientación (${trainees.length})">` +
             trainees.map(it => formatOptionLabel(it, 'trainee')).join('') +
             `</optgroup>`;
     }
@@ -3031,14 +3254,15 @@ async function quickAddPublisherToLiveShift() {
     const limit = pub.maxShifts || 5;
 
     const warnings = [];
+    const existingTrainerId = currentRealParticipants.find(id => publisherCache[id]?.isTrainer === true);
     if (pub.isInactive) {
         warnings.push("⏸️ Está marcado como INACTIVO (En pausa de asignaciones).");
     }
     if (isPubAbsentOnDate(pub, shift.date)) {
         warnings.push("✈️ Está marcado como AUSENTE (Vacaciones) en esta fecha.");
     }
-    if (pub.status === 'Entrenamiento') {
-        warnings.push("⚠️ Está En Entrenamiento. Asegúrate de asignarlo junto con un capacitador.");
+    if (pub.status === 'Entrenamiento' && !existingTrainerId) {
+        warnings.push("🎓 Está en Orientación y este turno aún no tiene un Capacitador asignado.");
     }
     if (monthCount >= limit) {
         warnings.push(`📊 Ya alcanzó su límite mensual (${monthCount}/${limit} turnos en este mes).`);
@@ -3048,11 +3272,30 @@ async function quickAddPublisherToLiveShift() {
     } else if ((prevDateStr && pubDates.has(prevDateStr)) || (nextDateStr && pubDates.has(nextDateStr))) {
         warnings.push("📅 Trabajará en días consecutivos (tiene turno el día anterior o siguiente).");
     }
-    if (pub.hardPair && pub.partner && !currentRealParticipants.includes(pub.partner)) {
-        warnings.push(`💑 Tiene Pareja Estricta con ${pub.partnerName || 'su compañero(a)'}, quien aún no está en este turno.`);
+
+    const partnerMissing = Boolean(pub.hardPair && pub.partner && !currentRealParticipants.includes(pub.partner));
+    const partnerPub = partnerMissing ? publisherCache[pub.partner] : null;
+    if (partnerMissing) {
+        warnings.push(`💑 Tiene Pareja Estricta con ${(partnerPub && partnerPub.name) || pub.partnerName || 'su compañero(a)'}, quien aún no está en este turno.`);
     }
 
-    if (warnings.length > 0) {
+    let addBothPartner = false;
+    if (warnings.length > 0 && partnerPub) {
+        const pubFirst = pub.firstName || (pub.name || '').split(' ')[0] || 'Publicador';
+        const partnerFirst = partnerPub.firstName || (partnerPub.name || '').split(' ')[0] || 'su pareja';
+        const capNote = (currentRealParticipants.length + 2 > capacity)
+            ? `\n(Nota: agregar a ambos superará la capacidad de ${capacity} lugares)`
+            : '';
+        const choice = await showConfirmChoice(
+            `⚠️ ADVERTENCIA al asignar a ${pub.name}:\n\n` + warnings.map(w => "• " + w).join("\n") + capNote + `\n\n¿Qué deseas hacer?`,
+            `Solo agregar a ${pubFirst}`,
+            "#d97706",
+            `💑 Agregar a ambos (+ ${partnerFirst})`,
+            "#28a745"
+        );
+        if (choice === 'cancel') return;
+        addBothPartner = (choice === 'alt');
+    } else if (warnings.length > 0) {
         const confirmWarn = await showConfirm(
             `⚠️ ADVERTENCIA al asignar a ${pub.name}:\n\n` + warnings.map(w => "• " + w).join("\n") + `\n\n¿Deseas asignarlo de todos modos?`,
             "Asignar de todos modos",
@@ -3076,6 +3319,9 @@ async function quickAddPublisherToLiveShift() {
             return;
         }
         realList.push(pubIdToAdd);
+        if (addBothPartner && pub.partner && !realList.includes(pub.partner)) {
+            realList.push(pub.partner);
+        }
         const paddedList = [...realList];
         while (paddedList.length < shiftCap) {
             paddedList.push("Disponible");
@@ -3090,7 +3336,14 @@ async function quickAddPublisherToLiveShift() {
         filterAllShifts();
         if (currentUserPublisherId) loadMyShifts();
         loadAvailableShifts();
-        showToast(`Se agregó a ${pub.name || 'publicador'} al turno.`);
+        if (addBothPartner && partnerPub) {
+            showToast(`Se agregaron ${pub.name || 'publicador'} y ${partnerPub.name || 'su compañero(a)'} al turno.`);
+        } else if (pub.status === 'Entrenamiento' && existingTrainerId) {
+            const trainerName = publisherCache[existingTrainerId]?.name || 'Capacitador';
+            showToast(`🎓 ${pub.name || 'Publicador'} agregado en orientación junto a ${trainerName}.`);
+        } else {
+            showToast(`Se agregó a ${pub.name || 'publicador'} al turno.`);
+        }
     } catch (e) {
         console.error("Error adding publisher to shift:", e);
         showToast("Error al agregar al turno: " + e.message, "error");

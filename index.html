@@ -134,10 +134,10 @@
       @keyframes slideIn { from { transform: translateX(120%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
       @keyframes fadeOutToast { to { opacity: 0; transform: translateY(10px); } }
       #custom-confirm { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.6); z-index: 10003; align-items: center; justify-content: center; backdrop-filter: blur(3px); }
-      .confirm-box { background: white; padding: 30px; border-radius: 12px; max-width: 350px; width: 90%; text-align: center; box-shadow: 0 10px 30px rgba(0,0,0,0.25); animation: popIn 0.3s ease-out forwards; }
-      .confirm-box p { margin: 0 0 25px 0; color: #333; font-size: 1.1em; line-height: 1.4; font-weight: 500; }
-      .confirm-btns { display: flex; gap: 10px; justify-content: center; }
-      .confirm-btns button { flex: 1; padding: 12px; border: none; border-radius: 6px; font-weight: 600; cursor: pointer; font-size: 1em; transition: background 0.2s; }
+      .confirm-box { background: white; padding: 30px; border-radius: 12px; max-width: 400px; width: 90%; text-align: center; box-shadow: 0 10px 30px rgba(0,0,0,0.25); animation: popIn 0.3s ease-out forwards; }
+      .confirm-box p { margin: 0 0 25px 0; color: #333; font-size: 1.05em; line-height: 1.45; font-weight: 500; white-space: pre-line; }
+      .confirm-btns { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+      .confirm-btns button { flex: 1; min-width: 110px; padding: 12px; border: none; border-radius: 6px; font-weight: 600; cursor: pointer; font-size: 0.96em; transition: background 0.2s, opacity 0.2s; }
       .btn-confirm-cancel { background: #f0f0f0; color: #555; }
       .btn-confirm-cancel:hover { background: #e4e4e4; }
       .btn-confirm-ok { background: #dc3545; color: white; }
@@ -581,6 +581,7 @@
       <div class="confirm-btns">
         <button class="btn-confirm-cancel" id="btn-confirm-cancel">Cancelar</button>
         <button class="btn-confirm-ok" id="btn-confirm-ok">Aceptar</button>
+        <button class="btn-confirm-alt" id="btn-confirm-alt" style="display:none; background:#28a745; color:#fff; border:none; padding:12px; border-radius:6px; cursor:pointer; font-weight:600;"></button>
       </div>
     </div>
   </div>
@@ -690,8 +691,8 @@
       <div id="trainee-warning" style="display:none; background: #fff3cd; border: 1px solid #ffeeba; color: #856404; padding: 15px; border-radius: 8px; margin-bottom: 20px; align-items: flex-start; gap: 10px;">
           <span class="material-symbols-outlined" style="font-size: 24px;">info</span>
           <div>
-              <strong style="display:block; margin-bottom: 5px;">Requisito de Entrenamiento</strong>
-              <span style="font-size: 0.9em;">Actualmente estás en la lista de Entrenamiento. Una vez que completes tu turno inicial con un capacitador y seas aprobado, se te habilitará la opción para tomar turnos libres aquí.</span>
+              <strong style="display:block; margin-bottom: 5px;">Etapa de Orientación</strong>
+              <span style="font-size: 0.9em;">Actualmente estás en etapa de Orientación. Una vez que completes tu turno inicial de orientación con un capacitador y seas aprobado, se te habilitará la opción para tomar turnos libres aquí.</span>
           </div>
       </div>
       <div id="open-shifts-container"></div>
@@ -904,6 +905,8 @@
         <span style="font-size: 0.8em; color: #777; display: block; margin-top: 4px;">Conversaciones o personas que se acercaron al exhibidor.</span>
       </div>
 
+      <div id="report-orientation-section" style="display:none; margin-bottom: 16px;"></div>
+
       <div class="form-group">
         <label for="report-comments" id="report-comments-label">Comentarios o experiencias positivas (Opcional)</label>
         <textarea id="report-comments" rows="3" placeholder="Comparte alguna buena experiencia, conversación interesante o cualquier observación del turno..." style="width: 100%; padding: 12px; border: 1px solid #ddd; border-radius: 6px; box-sizing: border-box; font-size: 15px; font-family: inherit; resize: vertical;"></textarea>
@@ -973,7 +976,7 @@
         <strong style="color: #333; font-size: 0.92em; display: block; margin-bottom: 6px;">Asignar publicador al turno:</strong>
         <div style="font-size: 0.8em; color: #555; margin-bottom: 8px; display: flex; gap: 10px; flex-wrap: wrap;">
           <span>✅ Disponible en este horario</span>
-          <span>⚠️ Entrenamiento</span>
+          <span>🎓 En Orientación</span>
           <span>✈️ Vacaciones / ❌ Otro horario</span>
         </div>
         <div class="search-wrapper" style="margin-bottom: 10px;">
@@ -1071,7 +1074,7 @@
               <select id="pub-status-filter" onchange="filterPublishers()" style="padding: 13px 14px; border: 1px solid #ddd; border-radius: 8px; font-size: 14px; background: white; min-width: 190px;">
                   <option value="all">Todos los estados</option>
                   <option value="active">✅ Solo Activos</option>
-                  <option value="trainee">⚠️ En Entrenamiento</option>
+                  <option value="trainee">🎓 En Orientación</option>
                   <option value="inactive">⏸️ Inactivos (En pausa)</option>
               </select>
               <button onclick="openNewPublisherModal()" class="btn-action btn-success"><span class="material-symbols-outlined">person_add</span> Nuevo Publicador</button>
@@ -1106,6 +1109,7 @@
                   <div class="data-item" style="flex:1;"><span class="data-label">Límite Mensual</span><span class="data-value" id="view-pub-max">5 turnos</span></div>
               </div>
               <div class="data-item"><span class="data-label">Compañero Preferido</span><span class="data-value" id="view-pub-partner">Ninguno</span></div>
+              <div id="view-pub-orientation-box" style="display:none; margin-top:8px;"></div>
 
               <hr style="border:0; border-top:1px solid #eee; width:100%; margin: 5px 0;">
 
@@ -1188,7 +1192,7 @@
             <label>Estado de Aprobación / Participación</label>
             <select id="pub-status" style="background-color: #f8f9fa;">
               <option value="Aprobado">✅ Aprobado (Turnos Normales)</option>
-              <option value="Entrenamiento">⚠️ En Entrenamiento</option>
+              <option value="Entrenamiento">🎓 En Orientación</option>
               <option value="Inactivo">⏸️ Inactivo (En pausa - No asignar turnos)</option>
             </select>
           </div>
@@ -1682,7 +1686,7 @@
                         📅 Con Turno Hoy
                     </button>
                     <button type="button" data-audience="trainee" onclick="setManualNotifAudience('trainee')" class="btn-action" style="background: #fff; color: #444; border: 1px solid #d0d7de; padding: 8px 14px; font-size: 0.86em;">
-                        ⚠️ En Entrenamiento
+                        🎓 En Orientación
                     </button>
                     <button type="button" data-audience="inactive" onclick="setManualNotifAudience('inactive')" class="btn-action" style="background: #fff; color: #444; border: 1px solid #d0d7de; padding: 8px 14px; font-size: 0.86em;">
                         ⏸️ Inactivos (En pausa)
@@ -2110,7 +2114,7 @@
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-messaging-compat.js"></script>
 <script src="firebase-config.js"></script>
 <script>window.PPAM_UNIFIED_APP = true;</script>
-<script src="app.js?v=33"></script>
-<script src="app-admin.js?v=33"></script>
+<script src="app.js?v=34"></script>
+<script src="app-admin.js?v=34"></script>
 </body>
 </html>

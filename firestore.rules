@@ -25,6 +25,14 @@ service cloud.firestore {
         : null;
     }
 
+    // Helper: Check if the signed-in user's publisher profile is marked as a Trainer (Capacitador)
+    function isMyPubTrainer() {
+      let myPubId = getMyPubId();
+      return isSignedIn() && myPubId != null &&
+        exists(/databases/$(database)/documents/publishers/$(myPubId)) &&
+        get(/databases/$(database)/documents/publishers/$(myPubId)).data.isTrainer == true;
+    }
+
     // Helper: Ensure the publisher is ONLY adding or removing their OWN ID from the participants array
     function isOnlyModifyingSelfInParticipants() {
       let myPubId = getMyPubId();
@@ -63,6 +71,7 @@ service cloud.firestore {
       allow read: if isSignedIn(); 
       allow create, delete: if isAdmin();
       // SECURITY CATCH: Allow if Admin. If Publisher, they can only edit their own doc AND only specific non-admin fields.
+      // Also allow a verified Trainer (Capacitador) to approve a trainee ('Entrenamiento' -> 'Aprobado') with orientation metadata.
       allow update: if isAdmin() || (
         isSignedIn() && 
         getMyPubId() == pubId &&
@@ -71,6 +80,13 @@ service cloud.firestore {
           'partner', 'partnerName', 'hardPair', 'availability', 'absences', 'fcmToken', 'fcmTokens', 'maxShifts',
           'lastProfileChange', 'lastLogin', 'lastCancelledShift',
           'cancelledCount', 'cancellationHistory', 'shiftReports', 'photoUrl', 'isInactive'
+        ])
+      ) || (
+        isMyPubTrainer() &&
+        resource.data.status == 'Entrenamiento' &&
+        request.resource.data.status == 'Aprobado' &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'trainedBy', 'trainedById', 'trainingDate', 'trainingShiftId', 'trainingNote'
         ])
       );
     }

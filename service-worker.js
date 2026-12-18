@@ -8,7 +8,7 @@ const messaging = firebase.messaging();
 // ==========================================
 // PWA CACHING LOGIC
 // ==========================================
-const CACHE_NAME = 'ppam-schedule-v32';
+const CACHE_NAME = 'ppam-schedule-v33';
 const ASSETS = [
   './',
   './legacy.html',

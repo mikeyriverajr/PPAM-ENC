@@ -90,10 +90,15 @@ function getEmailTransporter() {
     return cachedEmailTransporter;
 }
 
+function collapseRepeatedDateClauses(sourceStr) {
+    if (!sourceStr || typeof sourceStr !== 'string') return sourceStr;
+    return sourceStr.replace(/(\s*\(el\s*(?:\{fecha\}|[^)]+)\))(?:\s*\(el\s*(?:\{fecha\}|[^)]+)\))+/gi, '$1');
+}
+
 function replaceTimePhraseSafely(sourceStr, replacementFn) {
     if (!sourceStr || typeof sourceStr !== 'string') return sourceStr;
     // Skip "de la mañana", "en la mañana", "por la mañana", "a la mañana", "esta mañana", "cada mañana" (morning, not tomorrow)
-    const timePhraseRegex = /(?:(?:de|en|por|a|esta|cada)\s+la\s+mañana\b|esta\s+mañana\b|cada\s+mañana\b)|\b(?:en\s+\d+\s+días\s*\(el\s*\{fecha\}\)|en\s+\d+\s+días\s*\(el\s*[^)]+\)|en\s+\d+\s+días|mañana|hoy)\b/gi;
+    const timePhraseRegex = /(?:(?:de|en|por|a|esta|cada)\s+la\s+mañana\b|esta\s+mañana\b|cada\s+mañana\b)|\b(?:en\s+\d+\s+d[íi]as(?:\s*\(el\s*(?:\{fecha\}|[^)]+)\))+|en\s+\d+\s+d[íi]as\b|mañana\b|hoy\b)/gi;
     return sourceStr.replace(timePhraseRegex, (match) => {
         if (/^(?:(?:de|en|por|a|esta|cada)\s+la\s+mañana|(?:esta|cada)\s+mañana)$/i.test(match)) {
             return match;
@@ -597,7 +602,7 @@ function renderTemplate(templateStr, vars = {}, options = {}) {
     const fechaVal = vars.fecha || '';
     const cuandoVal = vars.cuando || (options.daysBefore !== undefined ? getCuandoPhraseForDaysBefore(options.daysBefore, fechaVal) : 'mañana');
 
-    let sourceStr = templateStr;
+    let sourceStr = collapseRepeatedDateClauses(templateStr);
     if (options.adaptManana && options.daysBefore !== undefined && parseInt(options.daysBefore, 10) !== 1) {
         sourceStr = replaceTimePhraseSafely(sourceStr, (match) => {
             const isCap = match[0] === match[0].toUpperCase() && match[0] !== match[0].toLowerCase();
@@ -1219,11 +1224,13 @@ exports.sendDailyReminders = onSchedule({
                 const safeLocation = escapeHtml(locationName);
                 const safeTimeSlot = escapeHtml(timeSlot);
                 const safeDateTableLabel = escapeHtml(dateTableLabel);
+                const bodyHasGreeting = /^\s*¡?\s*hola\b/i.test(body || '');
+                const greetingParagraph = bodyHasGreeting ? '' : `<p>Hola <strong>${safeFirstName}</strong>,</p>`;
 
                 const emailHtml = `
                 <div style="font-family: Arial, sans-serif; padding: 20px; background-color: #f4f4f4; border-radius: 5px;">
                   <h2 style="color: #333;">${safeTitle}</h2>
-                  <p>Hola <strong>${safeFirstName}</strong>,</p>
+                  ${greetingParagraph}
                   <p>${safeBody}</p>
                   <table style="width: 100%; max-width: 400px; margin-top: 20px; border-collapse: collapse; background-color: #fff; box-shadow: 0 0 10px rgba(0,0,0,0.1);">
                     <tr><td style="padding: 10px; border-bottom: 1px solid #ddd;"><strong>Ubicación:</strong></td><td style="padding: 10px; border-bottom: 1px solid #ddd;">${safeLocation}</td></tr>

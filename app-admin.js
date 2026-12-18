@@ -6110,8 +6110,8 @@ function adaptDailyReminderBodyTemplate(rawBody, daysBefore) {
     const targetPhrase = getTemplatePhraseForDaysBefore(daysBefore);
 
     // Match standalone time phrases ("mañana", "hoy", "en X días (el {fecha})", "en X días"), ignoring morning phrases like "de la mañana"
-    const timePhraseRegex = /(?:(?:de|en|por|a|esta|cada)\s+la\s+mañana\b|esta\s+mañana\b|cada\s+mañana\b)|\b(?:en\s+\d+\s+días\s*\(el\s*\{fecha\}\)|en\s+\d+\s+días\s*\(el\s*[^)]+\)|en\s+\d+\s+días|mañana|hoy)\b/gi;
-    return rawBody.replace(timePhraseRegex, match => {
+    const timePhraseRegex = /(?:(?:de|en|por|a|esta|cada)\s+la\s+mañana\b|esta\s+mañana\b|cada\s+mañana\b)|\b(?:en\s+\d+\s+d[íi]as(?:\s*\(el\s*(?:\{fecha\}|[^)]+)\))+|en\s+\d+\s+d[íi]as\b|mañana\b|hoy\b)/gi;
+    const replaced = rawBody.replace(timePhraseRegex, match => {
         if (/^(?:(?:de|en|por|a|esta|cada)\s+la\s+mañana|(?:esta|cada)\s+mañana)$/i.test(match)) {
             return match;
         }
@@ -6119,6 +6119,7 @@ function adaptDailyReminderBodyTemplate(rawBody, daysBefore) {
         if (!isCap) return targetPhrase;
         return targetPhrase.charAt(0).toUpperCase() + targetPhrase.slice(1);
     });
+    return replaced.replace(/(\s*\(el\s*(?:\{fecha\}|[^)]+)\))(?:\s*\(el\s*(?:\{fecha\}|[^)]+)\))+/gi, '$1');
 }
 
 function cloneDefaultScenario(key) {
@@ -6266,8 +6267,9 @@ async function verifyNotificationSettingsInDatabase(showToastNotice = false) {
         const savedBody = daily.body || DEFAULT_NOTIFICATION_SCENARIOS.daily_reminder.body;
         const daysLabel = savedDaysBefore === 0 ? 'El mismo día (Hoy)' : (savedDaysBefore === 1 ? '1 día antes (Mañana)' : `${savedDaysBefore} días antes`);
 
-        // If the DB had daysBefore !== 1 and a standalone "mañana" / time-phrase, auto-heal safely (preserving "de la mañana")
-        if (savedDaysBefore !== 1) {
+        // If the DB had daysBefore !== 1 or repeated "(el ...)" clauses, auto-heal safely (preserving "de la mañana")
+        const hasRepeatedDateClause = /(\s*\(el\s*(?:\{fecha\}|[^)]+)\))(?:\s*\(el\s*(?:\{fecha\}|[^)]+)\))+/i.test(savedBody);
+        if (savedDaysBefore !== 1 || hasRepeatedDateClause) {
             const healedBody = adaptDailyReminderBodyTemplate(savedBody, savedDaysBefore);
             if (healedBody !== savedBody) {
                 await db.collection('settings').doc('notifications').set({

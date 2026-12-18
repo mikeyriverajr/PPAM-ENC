@@ -3346,7 +3346,7 @@ function renderNotificationsList() {
                 <strong style="color: #2d3748; font-size: 0.93em;">${escapeHtml(notif.title || 'Notificación')}</strong>
                 <span style="font-size: 0.75em; color: #718096; white-space: nowrap;">${escapeHtml(timeLabel)}</span>
               </div>
-              <p style="margin: 4px 0 0 0; color: #4a5568; font-size: 0.86em; line-height: 1.4;">${escapeHtml(notif.body || '')}</p>
+              <p style="margin: 4px 0 0 0; color: #4a5568; font-size: 0.86em; line-height: 1.4;">${escapeHtml(String(notif.body || '').replace(/(\s*\(el\s*[^)]+\))(?:\s*\(el\s*[^)]+\))+/gi, '$1'))}</p>
               ${actionBtnHtml}
             </div>
             ${isUnread ? `<span title="No leída" style="width: 9px; height: 9px; border-radius: 50%; background: #0d6efd; flex-shrink: 0; margin-top: 6px;"></span>` : ''}
@@ -3629,9 +3629,9 @@ async function checkAndTriggerClientDailyReminders(upcomingShifts) {
                     : (daysBefore === 1 ? 'mañana' : `en ${daysBefore} días (el ${formattedDate})`);
 
                 const replaceDailyVars = (str) => {
-                    let s = str;
+                    let s = String(str || '').replace(/(\s*\(el\s*(?:\{fecha\}|[^)]+)\))(?:\s*\(el\s*(?:\{fecha\}|[^)]+)\))+/gi, '$1');
                     if (daysBefore !== 1) {
-                        const timePhraseRegex = /(?:(?:de|en|por|a|esta|cada)\s+la\s+mañana\b|esta\s+mañana\b|cada\s+mañana\b)|\b(?:en\s+\d+\s+días\s*\(el\s*\{fecha\}\)|en\s+\d+\s+días\s*\(el\s*[^)]+\)|en\s+\d+\s+días|mañana|hoy)\b/gi;
+                        const timePhraseRegex = /(?:(?:de|en|por|a|esta|cada)\s+la\s+mañana\b|esta\s+mañana\b|cada\s+mañana\b)|\b(?:en\s+\d+\s+d[íi]as(?:\s*\(el\s*(?:\{fecha\}|[^)]+)\))+|en\s+\d+\s+d[íi]as\b|mañana\b|hoy\b)/gi;
                         s = s.replace(timePhraseRegex, (match) => {
                             if (/^(?:(?:de|en|por|a|esta|cada)\s+la\s+mañana|(?:esta|cada)\s+mañana)$/i.test(match)) {
                                 return match;

@@ -172,7 +172,7 @@
               <select id="pub-status-filter" onchange="filterPublishers()" style="padding: 13px 14px; border: 1px solid #ddd; border-radius: 8px; font-size: 14px; background: white; min-width: 190px;">
                   <option value="all">Todos los estados</option>
                   <option value="active">✅ Solo Activos</option>
-                  <option value="trainee">🎓 En Orientación</option>
+                  <option value="trainee">⚠️ En Orientación</option>
                   <option value="inactive">⏸️ Inactivos (En pausa)</option>
               </select>
               <button onclick="openNewPublisherModal()" class="btn-action btn-success"><span class="material-symbols-outlined">person_add</span> Nuevo Publicador</button>
@@ -290,7 +290,7 @@
             <label>Estado de Aprobación / Participación</label>
             <select id="pub-status" style="background-color: #f8f9fa;">
               <option value="Aprobado">✅ Aprobado (Turnos Normales)</option>
-              <option value="Entrenamiento">🎓 En Orientación</option>
+              <option value="Entrenamiento">⚠️ En Orientación</option>
               <option value="Inactivo">⏸️ Inactivo (En pausa - No asignar turnos)</option>
             </select>
           </div>
@@ -819,6 +819,6 @@
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-storage-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-functions-compat.js"></script>
 <script src="firebase-config.js"></script>
-<script src="app-admin.js?v=34"></script>
+<script src="app-admin.js?v=35"></script>
 </body>
 </html>

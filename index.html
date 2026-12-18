@@ -976,7 +976,7 @@
         <strong style="color: #333; font-size: 0.92em; display: block; margin-bottom: 6px;">Asignar publicador al turno:</strong>
         <div style="font-size: 0.8em; color: #555; margin-bottom: 8px; display: flex; gap: 10px; flex-wrap: wrap;">
           <span>✅ Disponible en este horario</span>
-          <span>🎓 En Orientación</span>
+          <span>En Orientación</span>
           <span>✈️ Vacaciones / ❌ Otro horario</span>
         </div>
         <div class="search-wrapper" style="margin-bottom: 10px;">
@@ -1074,7 +1074,7 @@
               <select id="pub-status-filter" onchange="filterPublishers()" style="padding: 13px 14px; border: 1px solid #ddd; border-radius: 8px; font-size: 14px; background: white; min-width: 190px;">
                   <option value="all">Todos los estados</option>
                   <option value="active">✅ Solo Activos</option>
-                  <option value="trainee">🎓 En Orientación</option>
+                  <option value="trainee">⚠️ En Orientación</option>
                   <option value="inactive">⏸️ Inactivos (En pausa)</option>
               </select>
               <button onclick="openNewPublisherModal()" class="btn-action btn-success"><span class="material-symbols-outlined">person_add</span> Nuevo Publicador</button>
@@ -1192,7 +1192,7 @@
             <label>Estado de Aprobación / Participación</label>
             <select id="pub-status" style="background-color: #f8f9fa;">
               <option value="Aprobado">✅ Aprobado (Turnos Normales)</option>
-              <option value="Entrenamiento">🎓 En Orientación</option>
+              <option value="Entrenamiento">⚠️ En Orientación</option>
               <option value="Inactivo">⏸️ Inactivo (En pausa - No asignar turnos)</option>
             </select>
           </div>
@@ -1686,7 +1686,7 @@
                         📅 Con Turno Hoy
                     </button>
                     <button type="button" data-audience="trainee" onclick="setManualNotifAudience('trainee')" class="btn-action" style="background: #fff; color: #444; border: 1px solid #d0d7de; padding: 8px 14px; font-size: 0.86em;">
-                        🎓 En Orientación
+                        ⚠️ En Orientación
                     </button>
                     <button type="button" data-audience="inactive" onclick="setManualNotifAudience('inactive')" class="btn-action" style="background: #fff; color: #444; border: 1px solid #d0d7de; padding: 8px 14px; font-size: 0.86em;">
                         ⏸️ Inactivos (En pausa)
@@ -2114,7 +2114,7 @@
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-messaging-compat.js"></script>
 <script src="firebase-config.js"></script>
 <script>window.PPAM_UNIFIED_APP = true;</script>
-<script src="app.js?v=34"></script>
-<script src="app-admin.js?v=34"></script>
+<script src="app.js?v=35"></script>
+<script src="app-admin.js?v=35"></script>
 </body>
 </html>

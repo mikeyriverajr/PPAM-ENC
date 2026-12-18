@@ -618,8 +618,8 @@ async function loadPublishers() {
       
       const avatarHtml = getAdminAvatarHtml(pub, 38);
       const inactiveBadge = inactive ? `<span class="badge-gray" style="background:#e2e8f0; color:#4a5568;">⏸️ Inactivo</span>` : '';
-      const statusBadge = pub.status === 'Entrenamiento' ? `<span class="badge-warning">🎓 Orientación</span>` : '';
-      const trainerBadge = pub.isTrainer ? `<span class="badge-gray" style="background:#e8f0fe; color:#1a56db; border:1px solid #bfdbfe;">🎓 Capacitador</span>` : '';
+      const statusBadge = pub.status === 'Entrenamiento' ? `<span class="badge-warning">Orientación</span>` : '';
+      const trainerBadge = pub.isTrainer ? `<span class="badge-gray" style="background:#e8f0fe; color:#1a56db; border:1px solid #bfdbfe;">Capacitador</span>` : '';
       const hardPairBadge = pub.hardPair ? `<span class="badge-red">Pareja Estricta</span>` : '';
       const cancelCount = getPublisherCancelCount(pub);
       const cancelBadge = cancelCount > 0 ? `<span class="badge-red" title="Turnos cancelados">Cancelaciones: ${cancelCount}</span>` : '';
@@ -687,12 +687,12 @@ async function viewPublisher(id) {
     currentViewId = id;
     const inactive = isPublisherInactive(pub);
     
-    const trainerTag = pub.isTrainer ? ` <span style="background:#e8f0fe; color:#1a56db; border:1px solid #bfdbfe; padding:2px 8px; border-radius:10px; font-size:0.82em; font-weight:700; margin-left:4px;">🎓 Capacitador</span>` : '';
+    const trainerTag = pub.isTrainer ? ` <span style="background:#e8f0fe; color:#1a56db; border:1px solid #bfdbfe; padding:2px 8px; border-radius:10px; font-size:0.82em; font-weight:700; margin-left:4px;">Capacitador</span>` : '';
     document.getElementById('view-pub-name').innerHTML = `${getAdminAvatarHtml(pub, 44)} <span>${escapeHtmlAdmin(pub.firstName)} ${escapeHtmlAdmin(pub.lastName || '')}</span>`;
     if (inactive) {
-        document.getElementById('view-pub-status').innerHTML = `<span style="color:#4a5568; font-weight:bold;">⏸️ Inactivo (En pausa)</span>${pub.status === 'Entrenamiento' ? ' • <span style="color:#856404;">🎓 Orientación</span>' : ''}${trainerTag}`;
+        document.getElementById('view-pub-status').innerHTML = `<span style="color:#4a5568; font-weight:bold;">⏸️ Inactivo (En pausa)</span>${pub.status === 'Entrenamiento' ? ' • <span style="color:#856404;">Orientación</span>' : ''}${trainerTag}`;
     } else if (pub.status === 'Entrenamiento') {
-        document.getElementById('view-pub-status').innerHTML = `<span style="color:#856404; font-weight:bold;">🎓 En Orientación</span>${trainerTag}`;
+        document.getElementById('view-pub-status').innerHTML = `<span style="color:#856404; font-weight:bold;">⚠️ En Orientación</span>${trainerTag}`;
     } else {
         document.getElementById('view-pub-status').innerHTML = `✅ Aprobado${trainerTag}`;
     }
@@ -720,7 +720,7 @@ async function viewPublisher(id) {
             const noteTxt = pub.trainingNote ? `<div style="margin-top:4px; font-style:italic; color:#2d5738;">"${escapeHtmlAdmin(pub.trainingNote)}"</div>` : '';
             orientationBox.innerHTML = `
                 <div style="background:#f0f9f2; border:1px solid #c3e6cb; color:#155724; padding:9px 12px; border-radius:8px; font-size:0.88em;">
-                    <div>🎓 <strong>Orientación completada:</strong> ${escapeHtmlAdmin(dateTxt)}${trainerTxt}</div>
+                    <div><strong>Orientación completada:</strong> ${escapeHtmlAdmin(dateTxt)}${trainerTxt}</div>
                     ${noteTxt}
                 </div>
             `;
@@ -2244,8 +2244,8 @@ function renderPreviewTable() {
     let hasTrainer = false;
     
     shift.assigned.forEach(p => {
-        const warn = p.status === 'Entrenamiento' ? `<span style="background:#fff3cd; color:#856404; border:1px solid #ffeeba; font-size:0.75em; padding:1px 5px; border-radius:8px; font-weight:600; margin-left:3px;" title="En Orientación">🎓 Orientación</span>` : '';
-        const trainerIcon = p.isTrainer ? `<span style="background:#e8f0fe; color:#1a56db; border:1px solid #bfdbfe; font-size:0.75em; padding:1px 5px; border-radius:8px; font-weight:600; margin-left:3px;" title="Capacitador">🎓 Capacitador</span>` : '';
+        const warn = p.status === 'Entrenamiento' ? `<span style="background:#fff3cd; color:#856404; border:1px solid #ffeeba; font-size:0.75em; padding:1px 5px; border-radius:8px; font-weight:600; margin-left:3px;" title="En Orientación">Orientación</span>` : '';
+        const trainerIcon = p.isTrainer ? `<span style="background:#e8f0fe; color:#1a56db; border:1px solid #bfdbfe; font-size:0.75em; padding:1px 5px; border-radius:8px; font-weight:600; margin-left:3px;" title="Capacitador">Capacitador</span>` : '';
         const mgrBadge = p.isShiftManager ? `<span class="material-symbols-outlined" style="font-size:14px; color:#dc3545; vertical-align:-2px; margin-left:2px;" title="Encargado Físico">local_police</span>` : '';
         namesHtml += `${escapeHtmlAdmin(p.firstName)} ${escapeHtmlAdmin(p.lastName || '')}${warn}${trainerIcon}${mgrBadge}, `;
         if (p.isShiftManager) hasManager = true;
@@ -2261,7 +2261,7 @@ function renderPreviewTable() {
     if (hasTrainee && !hasTrainer) {
         warningHtml += `<div style="background:#fff5f5; color:#9b1c1c; font-size:0.8em; padding:4px 8px; border-radius:4px; margin-top:5px; border:1px solid #f5c6cb; display:inline-block; margin-right:5px;">⚠️ Falta Capacitador para orientación</div>`;
     } else if (hasTrainee && hasTrainer) {
-        warningHtml += `<div style="background:#e8f0fe; color:#1a56db; font-size:0.8em; padding:3px 8px; border-radius:4px; margin-top:5px; border:1px solid #bfdbfe; display:inline-block;">🎓 Turno de Orientación</div>`;
+        warningHtml += `<div style="background:#e8f0fe; color:#1a56db; font-size:0.8em; padding:3px 8px; border-radius:4px; margin-top:5px; border:1px solid #bfdbfe; display:inline-block;">Turno de Orientación</div>`;
     }
 
     const row = document.createElement('tr');
@@ -2308,15 +2308,15 @@ function openShiftEditModal(shiftIndex) {
     assignedContainer.innerHTML += `<div style="background:#fff3cd; color:#856404; border:1px solid #ffeeba; padding:8px 12px; border-radius:8px; font-size:0.86em; font-weight:600; margin-bottom:6px;">⚠️ Este turno tiene un publicador en orientación pero aún no tiene un Capacitador asignado.</div>`;
   }
   shift.assigned.forEach(pub => {
-    const warn = pub.status === 'Entrenamiento' ? `<span class="badge-warning">🎓 Orientación</span>` : '';
-    const trainerBadge = pub.isTrainer ? `<span class="badge-gray" style="background:#e8f0fe; color:#1a56db; border:1px solid #bfdbfe;">🎓 Capacitador</span>` : '';
+    const warn = pub.status === 'Entrenamiento' ? `<span class="badge-warning">Orientación</span>` : '';
+    const trainerBadge = pub.isTrainer ? `<span class="badge-gray" style="background:#e8f0fe; color:#1a56db; border:1px solid #bfdbfe;">Capacitador</span>` : '';
     assignedContainer.innerHTML += `<div style="display:flex; justify-content:space-between; align-items:center; background:#f9f9f9; padding:12px; border-radius:8px; border:1px solid #eee;"><span>${escapeHtmlAdmin(pub.firstName)} ${escapeHtmlAdmin(pub.lastName || '')} ${warn} ${trainerBadge}</span><button type="button" onclick="manualRemove(${shiftIndex}, '${pub.id}')" class="btn-action btn-danger" style="padding:6px 12px;">Quitar</button></div>`;
   });
   
   const select = document.getElementById('shift-add-select');
   let optionsHtml = `<option value="">Seleccionar publicador...</option>`;
   let availableHtml = `<optgroup label="✅ Disponibles (Aprobados)">`; 
-  let traineeHtml = `<optgroup label="🎓 En Orientación (Asignar Manualmente)">`; 
+  let traineeHtml = `<optgroup label="En Orientación (Asignar Manualmente)">`; 
   let unavailableHtml = `<optgroup label="❌ No Disponibles / Ausentes">`;
   
   const shiftDateObj = new Date(shift.dateString + 'T00:00:00');
@@ -2349,14 +2349,14 @@ function openShiftEditModal(shiftIndex) {
     const max = pub.maxShifts || 5;
     const countLabel = `(${count}/${max}t)`;
     const fullName = `${pub.firstName || ''} ${pub.lastName || ''}`.trim();
-    const trainerTag = pub.isTrainer ? ' • 🎓 Capacitador' : '';
+    const trainerTag = pub.isTrainer ? ' • Capacitador' : '';
 
     if (isPublisherInactive(pub)) {
         unavailableHtml += `<option value="${pub.id}">⏸️ ${escapeHtmlAdmin(fullName)} ${countLabel}${trainerTag} (Inactivo)</option>`;
     } else if (isAway) {
         unavailableHtml += `<option value="${pub.id}">✈️ ${escapeHtmlAdmin(fullName)} ${countLabel}${trainerTag} (Vacaciones)</option>`;
     } else if (pub.status === 'Entrenamiento') {
-        traineeHtml += `<option value="${pub.id}">🎓 ${escapeHtmlAdmin(fullName)} ${countLabel}</option>`;
+        traineeHtml += `<option value="${pub.id}">⚠️ ${escapeHtmlAdmin(fullName)} ${countLabel}</option>`;
     } else if(isAvailableInProfile) { 
         availableHtml += `<option value="${pub.id}">✅ ${escapeHtmlAdmin(fullName)} ${countLabel}${trainerTag}</option>`; 
     } else { 
@@ -2429,7 +2429,7 @@ async function manualAdd(shiftIndex) {
   
   shift.assigned.push(pub);
   if (pub.status === 'Entrenamiento' && existingTrainer) {
-      showToast(`🎓 Orientación asignada junto a ${existingTrainer.firstName}.`, "info");
+      showToast(`Orientación asignada junto a ${existingTrainer.firstName}.`, "info");
   }
   updateDraftShiftDb(shift);
 }

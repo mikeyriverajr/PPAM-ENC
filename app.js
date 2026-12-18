@@ -953,11 +953,8 @@ function renderAllShifts(shifts) {
     const participantNames = realParticipants.map(id => {
       const p = publisherCache[id];
       const safeName = escapeHtml(p?.name || 'Desconocido');
-      if (p?.status === 'Entrenamiento') {
-        return `${safeName} <span style="background:#fff3cd; color:#856404; border:1px solid #ffeeba; font-size:0.78em; padding:1px 6px; border-radius:10px; font-weight:600; margin-left:3px; white-space:nowrap;">🎓 Orientación</span>`;
-      }
-      if (p?.isTrainer && (hasTrainee || isCurrentUserAdmin)) {
-        return `${safeName} <span style="background:#e8f0fe; color:#1a56db; border:1px solid #bfdbfe; font-size:0.78em; padding:1px 6px; border-radius:10px; font-weight:600; margin-left:3px; white-space:nowrap;">🎓 Capacitador</span>`;
+      if (p?.status === 'Entrenamiento' && hasTrainer) {
+        return `${safeName} <span style="background:#fff3cd; color:#856404; border:1px solid #ffeeba; font-size:0.78em; padding:1px 6px; border-radius:10px; font-weight:600; margin-left:3px; white-space:nowrap;">Orientación</span>`;
       }
       return safeName;
     });
@@ -1105,10 +1102,10 @@ function getPartnerRowsHtmlForMisTurnos(shift) {
     let roleLabel = 'Compañero(a)';
     let roleColor = '#6c757d';
     if (p.isTrainer && isOrientationShift) {
-      roleLabel = '🎓 Capacitador(a)';
+      roleLabel = 'Capacitador(a)';
       roleColor = '#1a56db';
     } else if (p.status === 'Entrenamiento') {
-      roleLabel = '🎓 Recibiendo Orientación';
+      roleLabel = 'Recibiendo Orientación';
       roleColor = '#856404';
     }
     let waBtnHtml = '';
@@ -1563,7 +1560,7 @@ async function loadMyShifts() {
         const realShiftParts = (shift.participants || []).filter(id => id && id !== 'Disponible');
         const isOrientationCard = realShiftParts.some(id => publisherCache[id]?.status === 'Entrenamiento') || currentPubData?.status === 'Entrenamiento';
         const orientationPillHtml = isOrientationCard
-          ? `<div style="margin-bottom:8px;"><span style="display:inline-flex; align-items:center; gap:4px; background:#e8f0fe; color:#1a56db; border:1px solid #bfdbfe; padding:3px 10px; border-radius:12px; font-size:0.8em; font-weight:700;">🎓 Turno de Orientación</span></div>`
+          ? `<div style="margin-bottom:8px;"><span style="display:inline-flex; align-items:center; gap:4px; background:#e8f0fe; color:#1a56db; border:1px solid #bfdbfe; padding:3px 10px; border-radius:12px; font-size:0.8em; font-weight:700;">Turno de Orientación</span></div>`
           : '';
         shiftCard.innerHTML = `
           ${orientationPillHtml}
@@ -1602,7 +1599,7 @@ async function loadMyShifts() {
         noUpcoming.style.cssText = 'padding: 20px; background: #f4f7fb; border-radius: 12px; border: 1px solid #cdddf7; margin-bottom: 20px; text-align: left;';
         noUpcoming.innerHTML = `
           <div style="display:flex; align-items:flex-start; gap:12px;">
-            <span style="font-size:28px; line-height:1;">🎓</span>
+            <span class="material-symbols-outlined" style="font-size:26px; color:#2c5282; margin-top:2px;">info</span>
             <div>
               <h4 style="margin:0 0 6px 0; color:#2c5282; font-size:1.05em;">¡Bienvenido(a) a tu etapa de Orientación!</h4>
               <p style="margin:0 0 12px 0; color:#4a5568; font-size:0.92em; line-height:1.45;">
@@ -1863,7 +1860,7 @@ function openShiftReportModal(shiftId) {
       orientationSec.innerHTML = `
         <div style="background:#f0f7ff; border:1px solid #bfdbfe; border-radius:10px; padding:12px 14px;">
           <div style="font-weight:700; color:#1a56db; font-size:0.93em; margin-bottom:8px; display:flex; align-items:center; gap:6px;">
-            <span>🎓 Evaluación de Orientación (Capacitador)</span>
+            <span>Evaluación de Orientación (Capacitador)</span>
           </div>
           <div style="display:flex; flex-direction:column; gap:10px;">
             ${traineeIds.map(tid => {
@@ -3026,7 +3023,7 @@ function renderQuickLiveShiftModalContent() {
         : '';
     const orientationWarningHtml = (hasTraineeInShift && !hasTrainerInShift)
         ? `<div style="margin-top:6px; background:#fff5f5; color:#9b1c1c; border:1px solid #f5c6cb; padding:5px 10px; border-radius:6px; font-size:0.84em; font-weight:600; display:inline-flex; align-items:center; gap:5px;">
-             <span class="material-symbols-outlined" style="font-size:16px;">school</span> Este turno tiene un publicador en orientación pero aún no tiene un Capacitador
+             <span class="material-symbols-outlined" style="font-size:16px;">warning</span> Este turno tiene un publicador en orientación pero aún no tiene un Capacitador
            </div>`
         : '';
 
@@ -3053,10 +3050,10 @@ function renderQuickLiveShiftModalContent() {
                     badges.push('<span style="background:#eef4ff; color:#2c5282; border:1px solid #cdddf7; font-size:0.75em; padding:1px 6px; border-radius:10px; font-weight:600; margin-left:6px;">👮 Encargado</span>');
                 }
                 if (pub.isTrainer) {
-                    badges.push('<span style="background:#e8f0fe; color:#1a56db; border:1px solid #bfdbfe; font-size:0.75em; padding:1px 6px; border-radius:10px; font-weight:600; margin-left:6px;">🎓 Capacitador</span>');
+                    badges.push('<span style="background:#e8f0fe; color:#1a56db; border:1px solid #bfdbfe; font-size:0.75em; padding:1px 6px; border-radius:10px; font-weight:600; margin-left:6px;">Capacitador</span>');
                 }
                 if (pub.status === 'Entrenamiento') {
-                    badges.push('<span style="background:#fff3cd; color:#856404; border:1px solid #ffeeba; font-size:0.75em; padding:1px 6px; border-radius:10px; font-weight:600; margin-left:6px;">🎓 Orientación</span>');
+                    badges.push('<span style="background:#fff3cd; color:#856404; border:1px solid #ffeeba; font-size:0.75em; padding:1px 6px; border-radius:10px; font-weight:600; margin-left:6px;">Orientación</span>');
                 }
                 if (pub.hardPair && pub.partner) {
                     const partnerInShift = participants.includes(pub.partner);
@@ -3183,7 +3180,7 @@ function filterQuickLiveShiftPublisherOptions() {
         const tags = [];
         if (isPreferredOfAssigned) tags.push('💑 Compañero en turno');
         else if (pub.hardPair && pub.partnerName) tags.push(`💑 Pareja estricta: ${pub.partnerName}`);
-        if (pub.isTrainer) tags.push('🎓 Capacitador');
+        if (pub.isTrainer) tags.push('Capacitador');
         if (pub.isShiftManager) tags.push('👮 Encargado');
         if (sameDay) tags.push('📅 Ya tiene turno hoy');
         else if (adjacentDay) tags.push('📅 Día consecutivo');
@@ -3195,7 +3192,7 @@ function filterQuickLiveShiftPublisherOptions() {
         if (category === 'trainee') {
             const availTag = isAvailSlot ? 'Disponible en horario' : 'Otro horario';
             const suffix = tags.length > 0 ? ` • ${tags.join(' • ')}` : '';
-            return `<option value="${item.id}">🎓 ${pub.name} ${shiftCounter} [${availTag}]${suffix}</option>`;
+            return `<option value="${item.id}">⚠️ ${pub.name} ${shiftCounter} [${availTag}]${suffix}</option>`;
         }
         // others
         let reason = '❌ Otro horario';
@@ -3212,7 +3209,7 @@ function filterQuickLiveShiftPublisherOptions() {
             `</optgroup>`;
     }
     if (trainees.length > 0) {
-        html += `<optgroup label="🎓 En Orientación (${trainees.length})">` +
+        html += `<optgroup label="En Orientación (${trainees.length})">` +
             trainees.map(it => formatOptionLabel(it, 'trainee')).join('') +
             `</optgroup>`;
     }
@@ -3262,7 +3259,7 @@ async function quickAddPublisherToLiveShift() {
         warnings.push("✈️ Está marcado como AUSENTE (Vacaciones) en esta fecha.");
     }
     if (pub.status === 'Entrenamiento' && !existingTrainerId) {
-        warnings.push("🎓 Está en Orientación y este turno aún no tiene un Capacitador asignado.");
+        warnings.push("⚠️ Está en Orientación y este turno aún no tiene un Capacitador asignado.");
     }
     if (monthCount >= limit) {
         warnings.push(`📊 Ya alcanzó su límite mensual (${monthCount}/${limit} turnos en este mes).`);
@@ -3340,7 +3337,7 @@ async function quickAddPublisherToLiveShift() {
             showToast(`Se agregaron ${pub.name || 'publicador'} y ${partnerPub.name || 'su compañero(a)'} al turno.`);
         } else if (pub.status === 'Entrenamiento' && existingTrainerId) {
             const trainerName = publisherCache[existingTrainerId]?.name || 'Capacitador';
-            showToast(`🎓 ${pub.name || 'Publicador'} agregado en orientación junto a ${trainerName}.`);
+            showToast(`${pub.name || 'Publicador'} agregado en orientación junto a ${trainerName}.`);
         } else {
             showToast(`Se agregó a ${pub.name || 'publicador'} al turno.`);
         }
